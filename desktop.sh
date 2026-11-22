@@ -140,6 +140,12 @@ exec "$INSTALL_DIR/.venv/bin/python" -m cluster "$@"
 EOF
 chmod +x "$BIN_DIR/host-it"
 
+# Compile high-performance Go engine if Go compiler is present
+if command -v go &> /dev/null && [ -f "$INSTALL_DIR/server/main.go" ]; then
+    echo "[BUILD] Compiling high-performance Go engine to $BIN_DIR/cluster-server..."
+    (cd "$INSTALL_DIR" && CGO_ENABLED=0 go build -ldflags="-s -w" -o "$BIN_DIR/cluster-server" server/main.go 2>/dev/null || true)
+fi
+
 # Check if ~/.local/bin is in PATH
 PATH_UPDATED=0
 case ":$PATH:" in

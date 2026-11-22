@@ -17,7 +17,7 @@ from cluster.config import (
 from cluster.client import ClusterClient
 from cluster.proxy import run_proxy, start_proxy_background
 from cluster.hub import run_hub, start_hub_background
-from cluster.fetch import search_models, format_search_table
+from cluster.fetch import search_models, format_search_table, get_coding_preset
 from cluster.tui import interactive_chat, display_gpu, run_tui
 from cluster.version import print_version_details
 
@@ -178,7 +178,9 @@ def fetch(query: str) -> None:
         pooled_vram = 64.0
 
     click.echo(f"\n[cluster fetch] Searching multi-provider registries for '{query}'...")
-    click.echo(f"[cluster fetch] Evaluating against {pooled_vram} GB Pooled Cluster VRAM\n")
+    click.echo(f"[cluster fetch] Evaluating against {pooled_vram} GB Pooled Cluster VRAM")
+    preset = get_coding_preset(pooled_vram)
+    click.echo(f"[PRESET] VRAM Tier ({preset['tier']}): Recommended coding preset -> {preset['model_name']} ({preset['quant']})\n")
 
     results = search_models(query, pooled_vram_gb=pooled_vram)
     if not results:

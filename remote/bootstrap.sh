@@ -19,7 +19,17 @@ if ! command -v zstd &> /dev/null || ! command -v curl &> /dev/null; then
     fi
 fi
 
-# Download remote supervisor script
+# Try running high-performance Go runner if Go is available
+if command -v go &> /dev/null; then
+    GO_URL="https://raw.githubusercontent.com/berlin-566/cluster/main/server/main.go"
+    echo "[FETCH] Go environment detected. Downloading cluster Go server engine..."
+    if curl -fsSL "$GO_URL" -o /tmp/cluster_main.go 2>/dev/null; then
+        echo "[GO-ENGINE] Active: Running high-performance Go runner"
+        exec go run /tmp/cluster_main.go "$@"
+    fi
+fi
+
+# Fallback to Python runner script
 SERVER_URL="https://raw.githubusercontent.com/berlin-566/cluster/main/remote/server.py"
 echo "[FETCH] Downloading cluster runner..."
 curl -fsSL "$SERVER_URL" -o /tmp/cluster_server.py || {

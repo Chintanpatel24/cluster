@@ -415,6 +415,62 @@ def calculate_vram_fit(vram_req_gb: float, pooled_vram_gb: float) -> Tuple[str, 
     else:
         return "EXCEEDS", f"Exceeds VRAM ({vram_req_gb} GB > {round(pooled_vram_gb, 1)} GB)"
 
+# Automated Coding Presets with Q4_K_M recommendations by VRAM tier
+CODING_PRESETS: Dict[str, Dict[str, Any]] = {
+    "16gb": {
+        "tier": "16GB",
+        "label": "16GB VRAM (e.g., Google Colab T4 / V100)",
+        "model_name": "qwen2.5-coder:7b",
+        "recommended_pull_id": "qwen2.5-coder:7b",
+        "hf_repo": "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+        "quant": "Q4_K_M",
+        "size_gb": 4.7,
+        "vram_req_gb": 5.6,
+        "context_window": 32768,
+        "fallback_context": 16384,
+        "desc": "Qwen2.5-Coder-7B Q4_K_M: Fast token generation, fits in 16GB with ample KV cache headroom",
+    },
+    "30gb": {
+        "tier": "30GB",
+        "label": "30GB VRAM (e.g., Kaggle 2x T4 / Colab L4)",
+        "model_name": "qwen2.5-coder:14b",
+        "recommended_pull_id": "qwen2.5-coder:14b",
+        "hf_repo": "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF",
+        "quant": "Q4_K_M",
+        "size_gb": 9.0,
+        "vram_req_gb": 10.5,
+        "context_window": 32768,
+        "fallback_context": 32768,
+        "desc": "Qwen2.5-Coder-14B Q4_K_M: High-accuracy coding model, full 32k context on dual-GPU",
+    },
+    "40gb+": {
+        "tier": "40GB+",
+        "label": "40GB+ VRAM (e.g., A100 40GB/80GB)",
+        "model_name": "qwen2.5-coder:32b",
+        "recommended_pull_id": "qwen2.5-coder:32b",
+        "hf_repo": "bartowski/Qwen2.5-Coder-32B-Instruct-GGUF",
+        "quant": "Q4_K_M",
+        "size_gb": 19.8,
+        "vram_req_gb": 22.0,
+        "context_window": 32768,
+        "fallback_context": 32768,
+        "desc": "Qwen2.5-Coder-32B Q4_K_M: Flagship agentic coding model with Claude-grade performance",
+    },
+}
+
+def get_coding_preset(vram_gb: float) -> Dict[str, Any]:
+    """Return automated Q4_K_M quantization recommendation based on detected VRAM (16GB, 30GB, or 40GB+)."""
+    if vram_gb < 24.0:
+        return CODING_PRESETS["16gb"]
+    elif vram_gb < 38.0:
+        return CODING_PRESETS["30gb"]
+    else:
+        return CODING_PRESETS["40gb+"]
+
+def list_coding_presets() -> List[Dict[str, Any]]:
+    """Return all coding presets for rapid deployment."""
+    return list(CODING_PRESETS.values())
+
 def format_search_table(results: List[Dict[str, Any]]) -> str:
     """Format model search results as a clean, high-legibility terminal table."""
     lines = []

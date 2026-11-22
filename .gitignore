@@ -8,5 +8,6 @@ venv/
 build/
 dist/
 *.egg-info/
+bin/
 .pytest_cache/
 .DS_Store
