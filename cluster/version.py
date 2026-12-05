@@ -59,7 +59,7 @@ def get_install_channel(install_dir: Path) -> str:
 def get_remote_main_commit() -> str:
     try:
         res = subprocess.check_output(
-            ["git", "ls-remote", "https://github.com/berlin-566/cluster.git", "refs/heads/main"],
+            ["git", "ls-remote", "https://github.com/Chintanpatel24/cluster.git", "refs/heads/main"],
             stderr=subprocess.DEVNULL,
             timeout=3.5,
             text=True
@@ -104,6 +104,6 @@ def print_version_details():
         print("[STATUS] Up to date via main branch")
     elif up_to_date is False:
         print(f"[STATUS] Not up to date via main branch (remote commit: {remote_hash})")
-        print("Update command:  curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/desktop.sh | bash")
+        print("Update command:  curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/desktop.sh | bash")
     else:
         print("[STATUS] Offline / could not verify remote main branch status")

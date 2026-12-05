@@ -690,7 +690,7 @@ if HAS_TEXTUAL:
                     "temp": "N/A",
                     "ping": 0,
                     "layers": "Layers 0..47 (Full Model)",
-                    "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token}",
+                    "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token}",
                 },
                 "worker1": {
                     "title": "Worker 1: RPC Accelerator 1",
@@ -703,7 +703,7 @@ if HAS_TEXTUAL:
                     "temp": "N/A",
                     "ping": 0,
                     "layers": "Awaiting Join",
-                    "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name notebook-1",
+                    "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name notebook-1",
                 },
                 "worker2": {
                     "title": "Worker 2: RPC Accelerator 2",
@@ -716,7 +716,7 @@ if HAS_TEXTUAL:
                     "temp": "N/A",
                     "ping": 0,
                     "layers": "Awaiting Join",
-                    "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name notebook-2",
+                    "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name notebook-2",
                 },
                 "worker3": {
                     "title": "Worker 3: RPC Accelerator 3",
@@ -729,7 +729,7 @@ if HAS_TEXTUAL:
                     "temp": "N/A",
                     "ping": 0,
                     "layers": "Awaiting Join",
-                    "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name notebook-3",
+                    "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name notebook-3",
                 },
                 "members": {
                     "title": "Ingress: Transparent Proxy :8080",
@@ -1198,7 +1198,7 @@ if HAS_TEXTUAL:
                             w_layers = w.get("layers", "Awaiting Join")
                             w_ping = w.get("ping", 0)
                             w_vram = w.get("vram", "--")
-                            w_reconnect = w.get("reconnect_cmd", f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name {w_name}")
+                            w_reconnect = w.get("reconnect_cmd", f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name {w_name}")
 
                             if w_status == "HEALTHY":
                                 w_btn.label = f"{w_name}\n{w_gpu}\n{w_layers}  |  {w_ping}ms"
@@ -1236,7 +1236,7 @@ if HAS_TEXTUAL:
                                 "temp": "N/A",
                                 "ping": 0,
                                 "layers": "None",
-                                "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name notebook-{idx}",
+                                "reconnect_cmd": f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token} --name notebook-{idx}",
                             }
 
                     # Refresh inspector for currently selected node

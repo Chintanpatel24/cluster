@@ -1,3 +1,3 @@
-module github.com/berlin-566/cluster
+module github.com/Chintanpatel24/cluster
 
 go 1.23.4

@@ -294,7 +294,7 @@ def cluster_workers() -> None:
     cfg = load_config()
     remote_url = cfg.get("remote_url", "https://cluster.trycloudflare.com")
     token = cfg.get("auth_token", "cluster-worker-token")
-    click.secho(f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token}\n", fg="yellow")
+    click.secho(f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {remote_url} --token {token}\n", fg="yellow")
 
 # =============================================================
 # Desktop UI Dashboard (cluster ui)
@@ -453,7 +453,7 @@ def notebook() -> None:
 @notebook.command("colab")
 def notebook_colab() -> None:
     """Show Google Colab 1-click launch link."""
-    colab_url = "https://colab.research.google.com/github/berlin-566/cluster/blob/main/notebooks/colab_cluster.ipynb"
+    colab_url = "https://colab.research.google.com/github/Chintanpatel24/cluster/blob/main/notebooks/colab_cluster.ipynb"
     click.secho("\nGoogle Colab Multi-GPU Mesh Setup:", fg="cyan", bold=True)
     click.echo(f"1. Open the Primary Leader Notebook:\n   {colab_url}")
     click.echo("2. Set Runtime to T4 GPU (Runtime -> Change runtime type -> T4 GPU).")
@@ -469,9 +469,9 @@ def notebook_kaggle() -> None:
     click.echo("2. Set Accelerator to 'GPU T4 x 2' and enable Internet toggle.")
     click.echo("3. In the first code cell, choose your mode:")
     click.echo("   Option A - Single GPU Host (Quick Start):")
-    click.secho("     !curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/single.sh | bash", fg="yellow")
+    click.secho("     !curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/single.sh | bash", fg="yellow")
     click.echo("   Option B - Multi-Notebook GPU Mesh (Cluster Leader):")
-    click.secho("     !curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/cluster.sh | bash", fg="yellow")
+    click.secho("     !curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/cluster.sh | bash", fg="yellow")
     click.echo("4. Copy the connection command shown in the notebook output into your local terminal!\n")
 
 if __name__ == "__main__":

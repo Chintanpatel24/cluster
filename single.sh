@@ -295,7 +295,7 @@ while true; do
         echo "[FALLBACK] llama-server binary not executable at ${LLAMA_SERVER_BIN}."
         echo "[FALLBACK] Launching Python single supervisor..."
         # Fallback to python server if binary unavailable in current environment
-        SERVER_URL="https://raw.githubusercontent.com/berlin-566/cluster/main/remote/server.py"
+        SERVER_URL="https://raw.githubusercontent.com/Chintanpatel24/cluster/main/remote/server.py"
         curl -fsSL "$SERVER_URL" -o /tmp/cluster_server.py 2>/dev/null || true
         if [ -f /tmp/cluster_server.py ]; then
             python3 /tmp/cluster_server.py --mode single "$@" || true

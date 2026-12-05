@@ -297,7 +297,7 @@ func startWatchdog() {
 					if w.Status == "HEALTHY" {
 						w.Status = "DISCONNECTED"
 						recalc = true
-						reconnectCmd := fmt.Sprintf("!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader %s --token %s --name %s",
+						reconnectCmd := fmt.Sprintf("!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader %s --token %s --name %s",
 							state.TunnelURL, state.WorkerToken, name)
 						log.Printf("\n[ALERT] Worker node '%s' disconnected (heartbeat timeout). Reconnect: %s\n", name, reconnectCmd)
 					}
@@ -404,7 +404,7 @@ func runLeaderServer(port int, expectedWorkers int) {
 				roleTag = "Worker"
 			}
 			vramStr := fmt.Sprintf("%.1f / %.1f GB", float64(w.VRAMUsedMB)/1024, float64(w.VRAMTotalMB)/1024)
-			reconnect := fmt.Sprintf("!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader %s --token %s --name %s",
+			reconnect := fmt.Sprintf("!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader %s --token %s --name %s",
 				state.TunnelURL, state.WorkerToken, w.Name)
 
 			workerList = append(workerList, map[string]interface{}{
@@ -689,7 +689,7 @@ func runLeaderServer(port int, expectedWorkers int) {
 	fmt.Println("\n[1] WORKER JOIN COMMANDS (Run each in blank notebook):")
 	for i := 1; i <= expectedWorkers; i++ {
 		wName := fmt.Sprintf("notebook-%d", i)
-		cmd := fmt.Sprintf("!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader %s --token %s --name %s",
+		cmd := fmt.Sprintf("!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader %s --token %s --name %s",
 			tunnelURL, state.WorkerToken, wName)
 		fmt.Printf("  %s: %s\n", wName, cmd)
 	}

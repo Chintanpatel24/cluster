@@ -403,7 +403,7 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
                     "ping": 0,
                 })
                 for w_name, w in cluster_state["workers"].items():
-                    reconnect_cmd = f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {cluster_state['tunnel_url']} --token {cluster_state['worker_token']} --name {w_name}"
+                    reconnect_cmd = f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {cluster_state['tunnel_url']} --token {cluster_state['worker_token']} --name {w_name}"
                     w_status = w.get("status", "HEALTHY")
                     vram_mb = w.get("vram_total_mb", 16384)
                     vram_used = w.get("vram_used_mb", 0)
@@ -691,7 +691,7 @@ def start_heartbeat_watchdog():
                         if status == "HEALTHY":
                             w["status"] = "DISCONNECTED"
                             recalc_needed = True
-                            reconnect_cmd = f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {cluster_state['tunnel_url']} --token {cluster_state['worker_token']} --name {name}"
+                            reconnect_cmd = f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {cluster_state['tunnel_url']} --token {cluster_state['worker_token']} --name {name}"
                             print(f"\n[ALERT] Worker node '{name}' disconnected (heartbeat timeout).")
                             print(f"[ALERT] Reslicing layers across remaining active nodes. Reconnect: {reconnect_cmd}\n")
                     elif status == "DISCONNECTED":
@@ -913,7 +913,7 @@ def main():
         print("\n[1] WORKER JOIN COMMANDS (Run each in blank notebook):")
         for i in range(1, expected_workers + 1):
             w_name = f"notebook-{i}"
-            cmd = f"!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader {tunnel_url} --token {cluster_state['worker_token']} --name {w_name}"
+            cmd = f"!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader {tunnel_url} --token {cluster_state['worker_token']} --name {w_name}"
             print(f"  {w_name}: {cmd}")
 
         print("\n[2] ADMIN / LEADER COMMAND (Run on your laptop):")

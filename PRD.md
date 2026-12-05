@@ -34,7 +34,7 @@ The entire cluster lifecycle is initialized and coordinated from a Primary Leade
 3. The Leader Notebook establishes its Cloudflare Tunnel and displays a clean control board with generated command links:
    * **Worker Join Links** (notebook-1, notebook-2, ... notebook-N):
      One-line commands to copy and paste into secondary blank worker notebooks:
-     `!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/remote/worker.sh | bash -s -- --leader <url> --token <token> --name notebook-X`
+     `!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/remote/worker.sh | bash -s -- --leader <url> --token <token> --name notebook-X`
    * **Admin / Leader Link**:
      Command for the team lead laptop to deploy models and manage the cluster:
      `cluster admin connect <leader-tunnel-url> --token <admin-token>`

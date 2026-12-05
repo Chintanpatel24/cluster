@@ -64,9 +64,9 @@ TARGET_REF="main"
 if command -v git &> /dev/null; then
     if [ ! -d "$INSTALL_DIR/.git" ]; then
         rm -rf "$INSTALL_DIR"
-        git clone https://github.com/berlin-566/cluster.git "$INSTALL_DIR"
+        git clone https://github.com/Chintanpatel24/cluster.git "$INSTALL_DIR"
     else
-        git -C "$INSTALL_DIR" remote set-url origin https://github.com/berlin-566/cluster.git 2>/dev/null || true
+        git -C "$INSTALL_DIR" remote set-url origin https://github.com/Chintanpatel24/cluster.git 2>/dev/null || true
         git -C "$INSTALL_DIR" fetch origin
     fi
 
@@ -89,7 +89,7 @@ if command -v git &> /dev/null; then
     fi
 else
     mkdir -p "$INSTALL_DIR"
-    curl -fsSL https://github.com/berlin-566/cluster/archive/refs/heads/main.tar.gz | tar -xz -C "$INSTALL_DIR" --strip-components=1
+    curl -fsSL https://github.com/Chintanpatel24/cluster/archive/refs/heads/main.tar.gz | tar -xz -C "$INSTALL_DIR" --strip-components=1
 fi
 
 # Rebuild virtual environment if missing or if python3/pip interpreter is broken (e.g. from relocated dir)

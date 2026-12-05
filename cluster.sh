@@ -20,7 +20,7 @@ if ! command -v zstd &> /dev/null || ! command -v curl &> /dev/null; then
 fi
 
 # Download remote supervisor script
-SERVER_URL="https://raw.githubusercontent.com/berlin-566/cluster/main/remote/server.py"
+SERVER_URL="https://raw.githubusercontent.com/Chintanpatel24/cluster/main/remote/server.py"
 echo "[FETCH] Downloading cluster Leader coordinator..."
 curl -fsSL "$SERVER_URL" -o /tmp/cluster_server.py || {
     echo "[ERROR] Failed to download server script from GitHub."

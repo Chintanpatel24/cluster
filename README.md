@@ -3,7 +3,7 @@
 
 Pool multiple ephemeral cloud notebooks (Google Colab, Kaggle, team GPU instances) into an orchestrated, unified multi-GPU inference cluster, accessible via a streamlined CLI and a sleek terminal cockpit TUI dashboard.
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/berlin-566/cluster/blob/main/notebooks/colab_cluster.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Chintanpatel24/cluster/blob/main/notebooks/colab_cluster.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8+-brightgreen.svg)](https://www.python.org/downloads/)
 
@@ -77,7 +77,7 @@ flowchart TD
 Run this single command in your local Linux or macOS terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/desktop.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/desktop.sh | bash
 ```
 
 ### Step 2: Launch Your Cloud Host
@@ -92,7 +92,7 @@ Choose between Single Notebook mode or Multi-Notebook Cluster mode:
 Run in a code cell on Google Colab or Kaggle:
 
 ```bash
-!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/single.sh | bash
+!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/single.sh | bash
 ```
 
 Copy the connection command shown in the notebook output and run it on your local machine:
@@ -108,14 +108,14 @@ cluster chat
 Run in a code cell on your primary Leader Google Colab or Kaggle notebook:
 
 ```bash
-!curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/cluster.sh | bash
+!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/cluster.sh | bash
 ```
 
 The Leader notebook will initialize and display the complete control board:
 
 1. **Worker Join Commands**: Run each generated one-liner in secondary blank notebooks:
    ```bash
-   !curl -fsSL https://raw.githubusercontent.com/berlin-566/cluster/main/worker.sh | bash -s -- --leader <tunnel-url> --token <worker-token> --name notebook-1
+   !curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/worker.sh | bash -s -- --leader <tunnel-url> --token <worker-token> --name notebook-1
    ```
 2. **Admin Command**: Connect from your laptop to manage models and view full cluster telemetry:
    ```bash
@@ -229,4 +229,4 @@ python3 -m unittest discover tests -v
 
 ## License
 
-MIT (c) berlin-566
+MIT (c) Chintanpatel24

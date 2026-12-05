@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "MIT" }
 authors = [
-    { name = "berlin-566" }
+    { name = "Chintanpatel24" }
 ]
 keywords = ["llm", "distributed", "multi-gpu", "vram-pooling", "google-colab", "kaggle", "llama-cpp", "tunnel", "ai"]
 classifiers = [
