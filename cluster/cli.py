@@ -12,6 +12,7 @@ from cluster.config import (
     reset_config,
     get_config_path,
     DEFAULT_PROXY_PORT,
+    DEFAULT_ALPACA_PROXY_PORT,
     DEFAULT_HUB_PORT,
 )
 from cluster.client import ClusterClient
@@ -237,7 +238,8 @@ def fetch(query: str, hf: bool) -> None:
         if ok:
             update_config(last_model=model_name)
             click.secho(f"[OK] Successfully deployed '{model_name}' on {'Alpaca GPU' if is_alpaca else 'cluster'}!", fg="green", bold=True)
-            click.echo("You can now run 'cluster chat' or 'cluster serve' (Cursor / OpenAI http://127.0.0.1:8080/v1)")
+            proxy_port_hint = DEFAULT_ALPACA_PROXY_PORT if is_alpaca else DEFAULT_PROXY_PORT
+            click.echo(f"You can now run 'cluster chat' or 'cluster serve' (Cursor / OpenAI http://127.0.0.1:{proxy_port_hint}/v1)")
         else:
             if not client.remote_url:
                 update_config(last_model=model_name)
@@ -347,20 +349,23 @@ def ui(port: int, proxy_port: int) -> None:
     run_tui(hub_port=port, proxy_port=proxy_port)
 
 # =============================================================
-# Inference Bridge & API Server (cluster serve [--port 8080])
+# Inference Bridge & API Server (cluster serve [--port 8080|7070])
 # =============================================================
 @main.command("serve")
-@click.option("--port", "-p", default=DEFAULT_PROXY_PORT, help=f"Local proxy port to bind (default: {DEFAULT_PROXY_PORT}).")
+@click.option("--port", "-p", default=None, type=int, help=f"Local proxy port to bind (default: {DEFAULT_ALPACA_PROXY_PORT} for Alpaca, {DEFAULT_PROXY_PORT} for Ollama).")
 @click.option("--host", "-h", default="127.0.0.1", help="Local host to bind (default: 127.0.0.1).")
 @click.option("--ollama-port", default=11434, help="Local Ollama CLI integration port to dual-bind (default: 11434).")
-def serve(port: int, host: str, ollama_port: int) -> None:
-    """Start local cluster API proxy on port 8080 with Ollama CLI integration."""
+def serve(port: Optional[int], host: str, ollama_port: int) -> None:
+    """Start local cluster API proxy on port 8080 (or 7070 for Alpaca) with Ollama CLI integration."""
     cfg = load_config()
     remote_url = cfg.get("remote_url")
     if not remote_url:
         click.secho("[ERROR] No remote cloud host configured.", fg="red", bold=True)
         click.echo("Connect first using: cluster connect <url> --token <token>")
         sys.exit(1)
+
+    if port is None:
+        port = DEFAULT_ALPACA_PROXY_PORT if cfg.get("engine") == "alpaca" else DEFAULT_PROXY_PORT
 
     click.secho("\n=======================================================", fg="cyan")
     click.secho("  cluster: Local Inference Bridge & API Server", fg="cyan", bold=True)
@@ -375,11 +380,11 @@ def serve(port: int, host: str, ollama_port: int) -> None:
         sys.exit(1)
 
 @main.command("proxy")
-@click.option("--port", "-p", default=DEFAULT_PROXY_PORT, help=f"Local port to bind (default: {DEFAULT_PROXY_PORT}).")
+@click.option("--port", "-p", default=None, type=int, help=f"Local port to bind (default: {DEFAULT_ALPACA_PROXY_PORT} for Alpaca, {DEFAULT_PROXY_PORT} for Ollama).")
 @click.option("--host", "-h", default="127.0.0.1", help="Local host to bind (default: 127.0.0.1).")
 @click.option("--ollama-port", default=11434, help="Local Ollama integration port to dual-bind (default: 11434).")
 @click.pass_context
-def proxy(ctx: click.Context, port: int, host: str, ollama_port: int) -> None:
+def proxy(ctx: click.Context, port: Optional[int], host: str, ollama_port: int) -> None:
     """(Alias for 'cluster serve') Start the transparent local proxy."""
     ctx.forward(serve)
 

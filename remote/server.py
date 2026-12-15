@@ -21,7 +21,7 @@ from socketserver import ThreadingMixIn
 import threading
 
 INTERNAL_OLLAMA_PORT = 11435
-INTERNAL_ALPACA_PORT = 11436
+INTERNAL_ALPACA_PORT = 7070
 PROXY_PORT = 8080
 ALPACA_MODELS_DIR = os.environ.get("ALPACA_MODELS", "/tmp/alpaca_models")
 
@@ -1368,7 +1368,7 @@ def main():
         print("\n[NEXT STEPS ON YOUR LOCAL TERMINAL]")
         print(f"  cluster connect {tunnel_url} --token {token}")
         print("  cluster fetch <model-name>   # Search Hugging Face, download & run on GPU")
-        print("  cluster serve                # Bind local port 8080 & 11434")
+        print("  cluster serve                # Bind local port 7070 & 11434")
         print("  cluster chat                 # Interactive terminal chat")
         print(f"\n[OPENAI / AGENT HARNESSES]")
         print(f"  OpenAI Base URL: {tunnel_url}/v1")

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 DEFAULT_PROXY_PORT = 8080
+DEFAULT_ALPACA_PROXY_PORT = 7070
 DEFAULT_HUB_PORT = 2424
 DEFAULT_PORT = DEFAULT_PROXY_PORT  # Alias for backward compatibility
 DEFAULT_TIMEOUT = 120

@@ -186,6 +186,21 @@ class TestAlpacaSingleHost(unittest.TestCase):
             mock_alpaca.server_close()
             rs.INTERNAL_ALPACA_PORT = orig_port
 
+    def test_serve_defaults_to_7070_for_alpaca(self):
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as cfg_dir:
+            env = {"CLUSTER_CONFIG_DIR": cfg_dir}
+            with open(os.path.join(cfg_dir, "config.json"), "w") as f:
+                json.dump({"remote_url": "https://example.trycloudflare.com", "engine": "alpaca"}, f)
+            with patch("cluster.cli.run_proxy") as mock_run_proxy:
+                res_serve = runner.invoke(main, ["serve"], env=env)
+                self.assertEqual(res_serve.exit_code, 0)
+                mock_run_proxy.assert_called_with(port=7070, host="127.0.0.1", ollama_port=11434)
+
+                res_proxy = runner.invoke(main, ["proxy"], env=env)
+                self.assertEqual(res_proxy.exit_code, 0)
+                mock_run_proxy.assert_called_with(port=7070, host="127.0.0.1", ollama_port=11434)
+
 
 if __name__ == "__main__":
     unittest.main()
