@@ -136,12 +136,10 @@ def interactive_chat(model_override: Optional[str] = None) -> None:
         current_model = saved_model
     elif model_names:
         current_model = model_names[0]
-    elif engine == "alpaca":
-        print(f"{COLOR_YELLOW}[INFO] No model downloaded or running on Alpaca yet.{COLOR_RESET}")
-        print("Run 'cluster fetch <query>' to search Hugging Face, download, and start a model on GPU.")
-        return
     else:
-        current_model = "qwen2.5:14b"
+        print(f"{COLOR_YELLOW}[INFO] No model installed or running on remote host yet.{COLOR_RESET}")
+        print("Run 'cluster fetch <query>' to search, download, and start a model on GPU.")
+        return
 
     print_banner(current_model, gpu_info, latency)
     messages: List[Dict[str, str]] = []

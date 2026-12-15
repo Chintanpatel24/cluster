@@ -119,7 +119,8 @@ def connect(url: str, token: Optional[str]) -> None:
         role = "admin"
 
     engine = health.get("engine", "ollama")
-    update_config(remote_url=url_cleaned, auth_token=token or "", role=role, engine=engine)
+    mode = health.get("mode", "cluster")
+    update_config(remote_url=url_cleaned, auth_token=token or "", role=role, engine=engine, mode=mode)
     latency = health.get("latency_ms", 0.0)
     click.secho(f"[OK] Connected successfully! ({role.upper()} MODE, engine={engine}) Latency: {latency} ms", fg="green", bold=True)
 
@@ -178,12 +179,16 @@ def fetch(query: str, hf: bool) -> None:
     client = ClusterClient()
 
     is_alpaca = cfg.get("engine") == "alpaca"
-    if client.remote_url and not is_alpaca:
+    is_single = cfg.get("mode") == "single"
+    if client.remote_url and (not is_alpaca or not is_single):
         try:
             h = client.health()
             if h.get("engine") == "alpaca":
                 is_alpaca = True
                 update_config(engine="alpaca")
+            if h.get("mode") == "single":
+                is_single = True
+                update_config(mode="single")
         except Exception:
             pass
 
@@ -215,8 +220,9 @@ def fetch(query: str, hf: bool) -> None:
         model_name = chosen["name"]
         pull_id = chosen.get("pull_id") or model_name
         provider = chosen.get("provider", "Registry")
-        if is_alpaca and client.remote_url:
-            click.echo(f"\n[ALPACA] Downloading '{model_name}' ({provider}) onto Kaggle/Colab GPU and starting Alpaca...")
+        if (is_alpaca or is_single) and client.remote_url:
+            engine_label = "ALPACA" if is_alpaca else "OLLAMA"
+            click.echo(f"\n[{engine_label}] Downloading '{model_name}' ({provider}) onto cloud GPU...")
             last_status = ""
             def on_progress(data: dict) -> None:
                 nonlocal last_status
@@ -225,11 +231,11 @@ def fetch(query: str, hf: bool) -> None:
                 total = data.get("total", 0)
                 if total > 0:
                     pct = round((completed / total) * 100, 1)
-                    sys.stdout.write(f"\r[alpaca] {status}: {pct}% ({completed // (1024*1024)}MB / {total // (1024*1024)}MB)")
+                    sys.stdout.write(f"\r[{engine_label.lower()}] {status}: {pct}% ({completed // (1024*1024)}MB / {total // (1024*1024)}MB)")
                     sys.stdout.flush()
                 elif status and status != last_status:
                     last_status = status
-                    click.echo(f"\n[alpaca] {status}")
+                    click.echo(f"\n[{engine_label.lower()}] {status}")
 
             ok, msg = client.pull_model(pull_id, progress_callback=on_progress)
             click.echo("")

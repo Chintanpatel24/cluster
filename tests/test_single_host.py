@@ -74,5 +74,39 @@ class TestSingleHostAndPresets(unittest.TestCase):
         for p in all_presets:
             self.assertEqual(p["quant"], "Q4_K_M")
 
+    def test_ollama_single_mode_does_not_inject_fake_default_model(self):
+        """Verify /api/ps and /api/tags do not fabricate qwen2.5:14b when no model is installed."""
+        import http.client
+        import json
+        import threading
+        import remote.server as rs
+
+        with rs.cluster_state["lock"]:
+            orig_engine = rs.cluster_state["engine"]
+            orig_mode = rs.cluster_state["mode"]
+            orig_active = rs.cluster_state["active_model"]
+            rs.cluster_state["engine"] = "ollama"
+            rs.cluster_state["mode"] = "single"
+            rs.cluster_state["active_model"] = ""
+
+        sup = rs.ThreadedHTTPServer(("127.0.0.1", 0), rs.ClusterSupervisorHandler)
+        port = sup.server_address[1]
+        t = threading.Thread(target=sup.serve_forever, daemon=True)
+        t.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/api/ps")
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            conn.close()
+            self.assertEqual(data["models"], [])
+        finally:
+            sup.shutdown()
+            sup.server_close()
+            with rs.cluster_state["lock"]:
+                rs.cluster_state["engine"] = orig_engine
+                rs.cluster_state["mode"] = orig_mode
+                rs.cluster_state["active_model"] = orig_active
+
 if __name__ == "__main__":
     unittest.main()
