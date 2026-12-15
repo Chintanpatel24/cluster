@@ -49,6 +49,7 @@ cluster_state = {
     "health": "HEALTHY",
     "active_model": "",
     "alpaca_bin": "",
+    "llama_bin": "",
     "alpaca_proc": None,
     "alpaca_models": {},  # name -> {path, filename, size, modified_at}
     "ctx_size": 16384,
@@ -217,30 +218,56 @@ def install_and_start_ollama(port=INTERNAL_OLLAMA_PORT):
     print(f"[WARN] Ollama took longer than expected to respond on port {port}, continuing...")
     return proc
 
+def _resolve_latest_llamacpp_linux_url():
+    """Fetch latest ggml-org/llama.cpp Ubuntu x64 release URL from GitHub API."""
+    try:
+        req = urllib.request.Request(
+            "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5",
+            headers={"User-Agent": "cluster-alpaca/0.1"},
+        )
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            releases = json.loads(resp.read().decode("utf-8"))
+        for r in releases:
+            for a in r.get("assets", []):
+                name = a.get("name", "")
+                if "bin-ubuntu-x64." in name and (name.endswith(".tar.gz") or name.endswith(".zip")):
+                    return a["browser_download_url"]
+    except Exception:
+        pass
+    return "https://github.com/ggml-org/llama.cpp/releases/download/b3900/llama-b3900-bin-ubuntu-x64.zip"
+
 def ensure_alpaca_and_cuda_engine():
     """Ensure Alpaca binary and GPU-enabled llama-server are available on Kaggle/Colab."""
     ensure_system_dependencies()
     os.makedirs(ALPACA_MODELS_DIR, exist_ok=True)
 
-    # 1. Ensure llama-server (preferring CUDA build on GPU nodes)
+    # 1. Ensure llama-server (preferring external binary + shared libs)
     llama_bin = shutil.which("llama-server")
     if not llama_bin:
-        for cand in ("/usr/local/bin/llama-server", "/tmp/llama-server", "/opt/llama.cpp/llama-server"):
+        for cand in ("/usr/local/bin/llama-server", "/tmp/llama-bin/llama-server", "/tmp/llama-server", "/opt/llama.cpp/llama-server"):
             if os.path.isfile(cand) and os.access(cand, os.X_OK):
                 llama_bin = cand
                 break
 
     if not llama_bin and shutil.which("curl"):
-        print("[SETUP] Downloading llama-server engine...")
-        release_url = "https://github.com/ggml-org/llama.cpp/releases/latest/download/llama-b3900-bin-ubuntu-x64.zip"
+        print("[SETUP] Downloading latest llama-server engine...")
+        release_url = _resolve_latest_llamacpp_linux_url()
         try:
-            subprocess.run(f"curl -fsSL -o /tmp/llama.zip '{release_url}'", shell=True, check=True)
-            subprocess.run("unzip -q -o /tmp/llama.zip -d /tmp/llama-bin", shell=True, check=True)
+            os.makedirs("/tmp/llama-bin", exist_ok=True)
+            pkg_path = "/tmp/llama.tar.gz" if release_url.endswith(".tar.gz") else "/tmp/llama.zip"
+            subprocess.run(f"curl -fsSL -o '{pkg_path}' '{release_url}'", shell=True, check=True)
+            if pkg_path.endswith(".tar.gz"):
+                subprocess.run(f"tar -xzf '{pkg_path}' -C /tmp/llama-bin", shell=True, check=True)
+            else:
+                subprocess.run(f"unzip -q -o '{pkg_path}' -d /tmp/llama-bin", shell=True, check=True)
             found = subprocess.check_output("find /tmp/llama-bin -type f -name 'llama-server' | head -n1", shell=True, text=True).strip()
             if found:
-                shutil.copy2(found, "/tmp/llama-server")
-                os.chmod("/tmp/llama-server", 0o755)
-                llama_bin = "/tmp/llama-server"
+                found_dir = os.path.dirname(found)
+                # Keep llama-server and its .so libraries together in /tmp/llama-bin
+                if found_dir != "/tmp/llama-bin":
+                    subprocess.run(f"cp -a '{found_dir}/.' /tmp/llama-bin/", shell=True, check=False)
+                os.chmod("/tmp/llama-bin/llama-server", 0o755)
+                llama_bin = "/tmp/llama-bin/llama-server"
                 print(f"[OK] llama-server ready at {llama_bin}")
         except Exception as e:
             print(f"[WARN] Could not download external llama-server ({e}); will use Alpaca embedded engine if needed.")
@@ -277,6 +304,7 @@ def ensure_alpaca_and_cuda_engine():
 
     with cluster_state["lock"]:
         cluster_state["alpaca_bin"] = alpaca_bin or ""
+        cluster_state["llama_bin"] = llama_bin or ""
     return alpaca_bin
 
 def _parse_hf_model_spec(model_spec):
@@ -407,26 +435,64 @@ def stop_alpaca_server():
         except subprocess.TimeoutExpired:
             proc.kill()
 
+def _alpaca_supports_serve(alpaca_bin):
+    """Check whether the installed alpaca binary supports --serve mode."""
+    if not alpaca_bin or not os.path.exists(alpaca_bin):
+        return False
+    try:
+        res = subprocess.run([alpaca_bin, "--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=5)
+        return "-serve" in (res.stdout or "")
+    except Exception:
+        return False
+
+def _read_alpaca_log_tail(max_lines=15):
+    try:
+        with open("/tmp/alpaca.log", "r", encoding="utf-8", errors="ignore") as f:
+            lines = f.read().splitlines()
+        return "\n".join(lines[-max_lines:]).strip()
+    except Exception:
+        return ""
+
 def start_alpaca_server(model_path, model_name, port=INTERNAL_ALPACA_PORT):
-    """Launch `alpaca --serve` with GPU offloading on the given port and wait until healthy."""
+    """Launch `alpaca --serve` (or `llama-server` directly if prebuilt alpaca lacks --serve) and wait until healthy."""
     stop_alpaca_server()
     alpaca_bin = cluster_state.get("alpaca_bin") or ensure_alpaca_and_cuda_engine()
-    if not alpaca_bin or not os.path.exists(alpaca_bin):
-        raise RuntimeError("Alpaca binary is not available on this host.")
+    llama_bin = cluster_state.get("llama_bin") or shutil.which("llama-server") or "/tmp/llama-bin/llama-server"
 
     ctx_size = int(os.environ.get("ALPACA_CTX", cluster_state.get("ctx_size", 16384)))
     ngl = str(os.environ.get("ALPACA_NGL", "999"))
-    cmd = [
-        alpaca_bin,
-        "--serve",
-        "-m", model_path,
-        "--host", "127.0.0.1",
-        "--port", str(port),
-        "--ctx", str(ctx_size),
-        "--ngl", ngl,
-    ]
+
+    if _alpaca_supports_serve(alpaca_bin):
+        cmd = [
+            alpaca_bin,
+            "--serve",
+            "-m", model_path,
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--ctx", str(ctx_size),
+            "--ngl", ngl,
+        ]
+    elif llama_bin and os.path.exists(llama_bin):
+        print("[ALPACA] Installed alpaca binary lacks --serve; launching llama-server directly...")
+        cmd = [
+            llama_bin,
+            "-m", model_path,
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "-c", str(ctx_size),
+            "--no-webui",
+            "--jinja",
+            "-ngl", ngl,
+        ]
+    else:
+        raise RuntimeError("Neither an --serve capable alpaca binary nor llama-server is available on this host.")
+
     env = os.environ.copy()
-    env["PATH"] = f"/tmp:/usr/local/bin:{env.get('PATH', '')}"
+    env["PATH"] = f"/tmp/llama-bin:/tmp:/usr/local/bin:{env.get('PATH', '')}"
+    lib_dirs = [d for d in ("/tmp/llama-bin", os.path.dirname(llama_bin) if llama_bin else "") if d]
+    if lib_dirs:
+        prev_ld = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = ":".join(lib_dirs + ([prev_ld] if prev_ld else []))
 
     print(f"[ALPACA] Launching GPU server: {' '.join(cmd)}")
     log_file = open("/tmp/alpaca.log", "w")
@@ -437,7 +503,9 @@ def start_alpaca_server(model_path, model_name, port=INTERNAL_ALPACA_PORT):
 
     for _ in range(90):
         if proc.poll() is not None:
-            raise RuntimeError(f"Alpaca exited prematurely with code {proc.returncode}. Check /tmp/alpaca.log.")
+            tail = _read_alpaca_log_tail()
+            detail = f"\n{tail}" if tail else ""
+            raise RuntimeError(f"Alpaca exited prematurely with code {proc.returncode}. Check /tmp/alpaca.log.{detail}")
         try:
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
             conn.request("GET", "/health")
