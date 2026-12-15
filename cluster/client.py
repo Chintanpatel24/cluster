@@ -370,7 +370,15 @@ class ClusterClient:
             with httpx.Client(timeout=httpx.Timeout(self.timeout, read=300.0), follow_redirects=True, trust_env=False) as client:
                 with client.stream("POST", url, headers=headers, content=body) as resp:
                     if resp.status_code != 200:
-                        yield f"[Error: HTTP {resp.status_code}]"
+                        err_body = resp.read().decode("utf-8", errors="ignore")
+                        try:
+                            err_msg = json.loads(err_body).get("error", "")
+                        except Exception:
+                            err_msg = err_body.strip()
+                        if err_msg:
+                            yield f"[Error: HTTP {resp.status_code} - {err_msg}]"
+                        else:
+                            yield f"[Error: HTTP {resp.status_code}]"
                         return
                     for line in resp.iter_lines():
                         if line.strip():

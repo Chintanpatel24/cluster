@@ -131,6 +131,8 @@ def connect(url: str, token: Optional[str]) -> None:
         click.echo(f"[GPU] Remote GPU: {gpu_name} (VRAM: {vram_used}MB / {vram_total}MB)")
 
     models = client.list_models()
+    active_model = health.get("active_model") or (models[0].get("name", "") if models else "")
+    update_config(last_model=active_model)
     if models:
         click.echo(f"[MODELS] Installed models ({len(models)}): {', '.join([m.get('name', '') for m in models])}")
     else:

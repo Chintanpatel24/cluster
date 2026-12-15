@@ -1089,11 +1089,39 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _find_local_alpaca_gguf(self, requested_model):
+        """Find an already-downloaded local .gguf file without downloading anything."""
+        if not os.path.isdir(ALPACA_MODELS_DIR):
+            return None, None
+        ggufs = sorted(f for f in os.listdir(ALPACA_MODELS_DIR) if f.endswith(".gguf"))
+        if not ggufs:
+            return None, None
+        if requested_model:
+            req_base = os.path.basename(requested_model)
+            if req_base in ggufs:
+                return os.path.join(ALPACA_MODELS_DIR, req_base), requested_model
+            req_lower = requested_model.lower()
+            for fname in ggufs:
+                if req_lower in fname.lower():
+                    return os.path.join(ALPACA_MODELS_DIR, fname), fname
+        if len(ggufs) == 1:
+            return os.path.join(ALPACA_MODELS_DIR, ggufs[0]), ggufs[0]
+        return None, None
+
     def _handle_alpaca_chat(self, body_json, is_generate=False):
         """Translate Ollama /api/chat or /api/generate to Alpaca's OpenAI /v1/chat/completions."""
         if not cluster_state.get("active_model"):
-            self._send_json(400, {"error": "No model loaded on Alpaca host yet. Run 'cluster fetch <query>' first."})
-            return
+            req_m = body_json.get("model") or ""
+            local_path, local_name = self._find_local_alpaca_gguf(req_m)
+            if local_path:
+                try:
+                    start_alpaca_server(local_path, local_name)
+                except Exception as e:
+                    self._send_json(500, {"error": f"Failed to start local Alpaca model '{local_name}': {e}"})
+                    return
+            else:
+                self._send_json(400, {"error": "No model loaded on Alpaca host yet. Run 'cluster fetch <query>' first."})
+                return
 
         stream = bool(body_json.get("stream", True))
         model_name = body_json.get("model") or cluster_state.get("active_model") or "alpaca"
