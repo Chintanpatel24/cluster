@@ -117,9 +117,10 @@ def connect(url: str, token: Optional[str]) -> None:
     if token and ("admin" in token.lower() or health.get("role") == "admin"):
         role = "admin"
 
-    update_config(remote_url=url_cleaned, auth_token=token or "", role=role)
+    engine = health.get("engine", "ollama")
+    update_config(remote_url=url_cleaned, auth_token=token or "", role=role, engine=engine)
     latency = health.get("latency_ms", 0.0)
-    click.secho(f"[OK] Connected successfully! ({role.upper()} MODE) Latency: {latency} ms", fg="green", bold=True)
+    click.secho(f"[OK] Connected successfully! ({role.upper()} MODE, engine={engine}) Latency: {latency} ms", fg="green", bold=True)
 
     gpu = client.gpu_stats()
     gpu_name = gpu.get("gpu_name")
@@ -167,22 +168,38 @@ def status() -> None:
 # =============================================================
 @main.command()
 @click.argument("query")
-def fetch(query: str) -> None:
+@click.option("--hf", is_flag=True, help="Search Hugging Face GGUF models only (for Alpaca single-notebook GPU).")
+def fetch(query: str, hf: bool) -> None:
     """Interactive multi-provider model search and deployment."""
     cfg = load_config()
     client = ClusterClient()
+
+    is_alpaca = cfg.get("engine") == "alpaca"
+    if client.remote_url and not is_alpaca:
+        try:
+            h = client.health()
+            if h.get("engine") == "alpaca":
+                is_alpaca = True
+                update_config(engine="alpaca")
+        except Exception:
+            pass
+
+    hf_only = hf or is_alpaca
 
     gpu = client.gpu_stats()
     pooled_vram = round(gpu.get("vram_total_mb", 65536) / 1024, 1)
     if pooled_vram <= 0:
         pooled_vram = 64.0
 
-    click.echo(f"\n[cluster fetch] Searching multi-provider registries for '{query}'...")
+    if hf_only:
+        click.echo(f"\n[cluster fetch] Searching Hugging Face GGUF models for '{query}'...")
+    else:
+        click.echo(f"\n[cluster fetch] Searching multi-provider registries for '{query}'...")
     click.echo(f"[cluster fetch] Evaluating against {pooled_vram} GB Pooled Cluster VRAM")
     preset = get_coding_preset(pooled_vram)
     click.echo(f"[PRESET] VRAM Tier ({preset['tier']}): Recommended coding preset -> {preset['model_name']} ({preset['quant']})\n")
 
-    results = search_models(query, pooled_vram_gb=pooled_vram)
+    results = search_models(query, pooled_vram_gb=pooled_vram, hf_only=hf_only)
     if not results:
         click.secho(f"No models found matching '{query}'.", fg="yellow")
         return
@@ -190,6 +207,44 @@ def fetch(query: str) -> None:
     table_text = format_search_table(results[:12])
     click.echo(table_text)
     click.echo("")
+
+    def _deploy_selected(chosen: dict) -> None:
+        model_name = chosen["name"]
+        pull_id = chosen.get("pull_id") or model_name
+        provider = chosen.get("provider", "Registry")
+        if is_alpaca and client.remote_url:
+            click.echo(f"\n[ALPACA] Downloading '{model_name}' ({provider}) onto Kaggle/Colab GPU and starting Alpaca...")
+            last_status = ""
+            def on_progress(data: dict) -> None:
+                nonlocal last_status
+                status = data.get("status", "")
+                completed = data.get("completed", 0)
+                total = data.get("total", 0)
+                if total > 0:
+                    pct = round((completed / total) * 100, 1)
+                    sys.stdout.write(f"\r[alpaca] {status}: {pct}% ({completed // (1024*1024)}MB / {total // (1024*1024)}MB)")
+                    sys.stdout.flush()
+                elif status and status != last_status:
+                    last_status = status
+                    click.echo(f"\n[alpaca] {status}")
+
+            ok, msg = client.pull_model(pull_id, progress_callback=on_progress)
+            click.echo("")
+        else:
+            click.echo(f"\n[DEPLOY] Sharding and deploying '{model_name}' ({provider}) across multi-GPU mesh...")
+            ok, msg = client.deploy_model(pull_id)
+
+        if ok:
+            update_config(last_model=model_name)
+            click.secho(f"[OK] Successfully deployed '{model_name}' on {'Alpaca GPU' if is_alpaca else 'cluster'}!", fg="green", bold=True)
+            click.echo("You can now run 'cluster chat' or 'cluster serve' (Cursor / OpenAI http://127.0.0.1:8080/v1)")
+        else:
+            if not client.remote_url:
+                update_config(last_model=model_name)
+                click.secho(f"[SAVED] Selected model '{model_name}'.", fg="yellow")
+                click.echo("[NOTE] No remote cluster connected. Run 'cluster connect <url>' to start GPU inference.")
+            else:
+                click.secho(f"[ERROR] Deployment note: {msg}", fg="red")
 
     # Interactive picker if in interactive terminal and not disabled
     if sys.stdin.isatty() and not os.environ.get("CLUSTER_NONINTERACTIVE"):
@@ -200,23 +255,7 @@ def fetch(query: str) -> None:
         try:
             idx = int(choice.strip())
             if 1 <= idx <= len(results[:12]):
-                chosen = results[idx - 1]
-                model_name = chosen["name"]
-                pull_id = chosen.get("pull_id") or model_name
-                provider = chosen.get("provider", "Registry")
-                click.echo(f"\n[DEPLOY] Sharding and deploying '{model_name}' ({provider}) across multi-GPU mesh...")
-                ok, msg = client.deploy_model(pull_id)
-                if ok:
-                    update_config(last_model=model_name)
-                    click.secho(f"[OK] Successfully deployed '{model_name}' on cluster!", fg="green", bold=True)
-                    click.echo("You can now run 'cluster chat' or connect Cursor to http://127.0.0.1:8080")
-                else:
-                    if not client.remote_url:
-                        update_config(last_model=model_name)
-                        click.secho(f"[SAVED] Selected model '{model_name}'.", fg="yellow")
-                        click.echo("[NOTE] No remote cluster connected. Run 'cluster connect <url>' to start multi-GPU inference.")
-                    else:
-                        click.secho(f"[ERROR] Deployment note: {msg}", fg="red")
+                _deploy_selected(results[idx - 1])
             else:
                 click.secho("Invalid selection index.", fg="red")
         except ValueError:
@@ -224,19 +263,8 @@ def fetch(query: str) -> None:
     else:
         # Scripted/Non-interactive: deploy first result
         chosen = results[0]
-        model_name = chosen["name"]
-        pull_id = chosen.get("pull_id") or model_name
-        click.echo(f"[DEPLOY] Non-interactive mode: selecting top result '{model_name}'...")
-        ok, msg = client.deploy_model(pull_id)
-        if ok:
-            update_config(last_model=model_name)
-            click.secho(f"[OK] Deployed '{model_name}'!", fg="green")
-        else:
-            if not client.remote_url:
-                update_config(last_model=model_name)
-                click.secho(f"[SAVED] Selected model '{model_name}'.", fg="yellow")
-            else:
-                click.secho(f"[ERROR] Deployment note: {msg}", fg="red")
+        click.echo(f"[DEPLOY] Non-interactive mode: selecting top result '{chosen['name']}'...")
+        _deploy_selected(chosen)
 
 # =============================================================
 # Cluster Group (cluster cluster status, cluster cluster workers)
@@ -468,8 +496,10 @@ def notebook_kaggle() -> None:
     click.echo("1. Create a notebook on Kaggle (https://www.kaggle.com/code).")
     click.echo("2. Set Accelerator to 'GPU T4 x 2' and enable Internet toggle.")
     click.echo("3. In the first code cell, choose your mode:")
-    click.echo("   Option A - Single GPU Host (Quick Start):")
+    click.echo("   Option A - Single GPU Host (Ollama):")
     click.secho("     !curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/single.sh | bash", fg="yellow")
+    click.echo("   Option A2 - Single GPU Host (Alpaca + Hugging Face GGUF):")
+    click.secho("     !curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/alpaca.sh | bash", fg="yellow")
     click.echo("   Option B - Multi-Notebook GPU Mesh (Cluster Leader):")
     click.secho("     !curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/cluster.sh | bash", fg="yellow")
     click.echo("4. Copy the connection command shown in the notebook output into your local terminal!\n")
