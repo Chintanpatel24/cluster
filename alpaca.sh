@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
-echo "======================================================="
 echo "  cluster: Single Cloud GPU Host (Alpaca Engine)"
 echo "  Powered by https://github.com/Chintanpatel24/Alpaca"
-echo "======================================================="
 
 PORT=8080
 MODEL=""
