@@ -15,12 +15,15 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 import threading
 
 INTERNAL_OLLAMA_PORT = 11435
+INTERNAL_ALPACA_PORT = 7070
 PROXY_PORT = 8080
+ALPACA_MODELS_DIR = os.environ.get("ALPACA_MODELS", "/tmp/alpaca_models")
 
 HOP_BY_HOP = {
     "connection",
@@ -37,12 +40,18 @@ HOP_BY_HOP = {
 # Global Coordinator State
 cluster_state = {
     "expected_workers": 3,
+    "engine": "ollama",
+    "mode": "cluster",
     "admin_token": "",
     "member_token": "",
     "worker_token": "",
     "tunnel_url": "",
     "health": "HEALTHY",
     "active_model": "",
+    "alpaca_bin": "",
+    "alpaca_proc": None,
+    "alpaca_models": {},  # name -> {path, filename, size, modified_at}
+    "ctx_size": 16384,
     "workers": {},  # name -> {name, gpu_name, vram_total_mb, last_seen, status, ping_ms, layers}
     "queue_depth": 0,
     "paused": False,
@@ -208,6 +217,243 @@ def install_and_start_ollama(port=INTERNAL_OLLAMA_PORT):
     print(f"[WARN] Ollama took longer than expected to respond on port {port}, continuing...")
     return proc
 
+def ensure_alpaca_and_cuda_engine():
+    """Ensure Alpaca binary and GPU-enabled llama-server are available on Kaggle/Colab."""
+    ensure_system_dependencies()
+    os.makedirs(ALPACA_MODELS_DIR, exist_ok=True)
+
+    # 1. Ensure llama-server (preferring CUDA build on GPU nodes)
+    llama_bin = shutil.which("llama-server")
+    if not llama_bin:
+        for cand in ("/usr/local/bin/llama-server", "/tmp/llama-server", "/opt/llama.cpp/llama-server"):
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                llama_bin = cand
+                break
+
+    if not llama_bin and shutil.which("curl"):
+        print("[SETUP] Downloading llama-server engine...")
+        release_url = "https://github.com/ggml-org/llama.cpp/releases/latest/download/llama-b3900-bin-ubuntu-x64.zip"
+        try:
+            subprocess.run(f"curl -fsSL -o /tmp/llama.zip '{release_url}'", shell=True, check=True)
+            subprocess.run("unzip -q -o /tmp/llama.zip -d /tmp/llama-bin", shell=True, check=True)
+            found = subprocess.check_output("find /tmp/llama-bin -type f -name 'llama-server' | head -n1", shell=True, text=True).strip()
+            if found:
+                shutil.copy2(found, "/tmp/llama-server")
+                os.chmod("/tmp/llama-server", 0o755)
+                llama_bin = "/tmp/llama-server"
+                print(f"[OK] llama-server ready at {llama_bin}")
+        except Exception as e:
+            print(f"[WARN] Could not download external llama-server ({e}); will use Alpaca embedded engine if needed.")
+
+    # 2. Ensure Alpaca binary (prefer non-embed build if Go is available so it uses external CUDA llama-server)
+    alpaca_bin = shutil.which("alpaca")
+    if not alpaca_bin:
+        for cand in ("/usr/local/bin/alpaca", "/tmp/alpaca"):
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                alpaca_bin = cand
+                break
+
+    if not alpaca_bin:
+        if shutil.which("go") and llama_bin:
+            print("[SETUP] Building lightweight Alpaca binary from https://github.com/Chintanpatel24/Alpaca (GPU-enabled)...")
+            try:
+                subprocess.run("rm -rf /tmp/alpaca_src && git clone --depth 1 https://github.com/Chintanpatel24/Alpaca.git /tmp/alpaca_src", shell=True, check=True)
+                subprocess.run("cd /tmp/alpaca_src && CGO_ENABLED=0 go build -ldflags='-s -w' -o /tmp/alpaca .", shell=True, check=True)
+                os.chmod("/tmp/alpaca", 0o755)
+                alpaca_bin = "/tmp/alpaca"
+                print(f"[OK] Built Alpaca at {alpaca_bin}")
+            except Exception as e:
+                print(f"[WARN] Go build of Alpaca failed ({e}), downloading prebuilt binary...")
+
+        if not alpaca_bin:
+            print("[SETUP] Downloading Alpaca binary from https://github.com/Chintanpatel24/Alpaca...")
+            url = "https://github.com/Chintanpatel24/Alpaca/raw/main/dist/linux/alpaca"
+            try:
+                subprocess.run(f"curl -fsSL -o /tmp/alpaca '{url}' && chmod +x /tmp/alpaca", shell=True, check=True)
+                alpaca_bin = "/tmp/alpaca"
+                print(f"[OK] Alpaca downloaded to {alpaca_bin}")
+            except Exception as e:
+                print(f"[WARN] Failed to download Alpaca binary: {e}")
+
+    with cluster_state["lock"]:
+        cluster_state["alpaca_bin"] = alpaca_bin or ""
+    return alpaca_bin
+
+def _parse_hf_model_spec(model_spec):
+    """Parse hf.co/owner/repo[:quant] into (repo_id, preferred_quant)."""
+    spec = (model_spec or "").strip()
+    if spec.startswith("hf.co/"):
+        spec = spec[len("hf.co/"):]
+    preferred_quant = ""
+    if ":" in spec:
+        spec, preferred_quant = spec.split(":", 1)
+    return spec.strip("/"), preferred_quant.strip()
+
+def resolve_hf_gguf(model_spec):
+    """Resolve a Hugging Face repo ID to (repo_id, filename, download_url) for a GGUF file."""
+    repo_id, preferred_quant = _parse_hf_model_spec(model_spec)
+    if not repo_id or "/" not in repo_id:
+        raise ValueError(f"Invalid Hugging Face model repository: '{model_spec}'. Expected 'owner/repo'.")
+
+    api_url = f"https://huggingface.co/api/models/{urllib.parse.quote(repo_id, safe='/')}"
+    req = urllib.request.Request(api_url, headers={"User-Agent": "cluster-alpaca/0.1"})
+    with urllib.request.urlopen(req, timeout=15.0) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    siblings = data.get("siblings", [])
+    gguf_files = [
+        s.get("rfilename", "")
+        for s in siblings
+        if s.get("rfilename", "").lower().endswith(".gguf")
+        and "mmproj" not in s.get("rfilename", "").lower()
+    ]
+    if not gguf_files:
+        raise ValueError(f"No .gguf files found in Hugging Face repository '{repo_id}'.")
+
+    # Prefer single-file GGUFs over split shards when available
+    single_files = [f for f in gguf_files if not re.search(r"-\d{5}-of-\d{5}\.gguf$", f)]
+    candidates = single_files if single_files else gguf_files
+
+    chosen = None
+    if preferred_quant:
+        pq_lower = preferred_quant.lower()
+        for f in candidates:
+            if pq_lower in f.lower():
+                chosen = f
+                break
+
+    if not chosen:
+        for quant_pref in ("q4_k_m", "q4_k_s", "q5_k_m", "q8_0", "q4_0"):
+            for f in candidates:
+                if quant_pref in f.lower():
+                    chosen = f
+                    break
+            if chosen:
+                break
+
+    if not chosen:
+        chosen = candidates[0]
+
+    download_url = f"https://huggingface.co/{repo_id}/resolve/main/{urllib.parse.quote(chosen, safe='/')}"
+    return repo_id, chosen, download_url
+
+def download_hf_gguf(repo_id, filename, download_url, progress_cb=None):
+    """Download a GGUF file from Hugging Face into ALPACA_MODELS_DIR."""
+    os.makedirs(ALPACA_MODELS_DIR, exist_ok=True)
+    safe_name = os.path.basename(filename)
+    dest_path = os.path.join(ALPACA_MODELS_DIR, safe_name)
+
+    if os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0:
+        size = os.path.getsize(dest_path)
+        if progress_cb:
+            progress_cb(size, size)
+        return dest_path
+
+    tmp_path = dest_path + ".part"
+    req = urllib.request.Request(download_url, headers={"User-Agent": "cluster-alpaca/0.1"})
+    with urllib.request.urlopen(req, timeout=60.0) as resp:
+        total = int(resp.headers.get("Content-Length", 0) or 0)
+        downloaded = 0
+        last_emit = 0.0
+        with open(tmp_path, "wb") as f:
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                downloaded += len(chunk)
+                now = time.time()
+                if progress_cb and (now - last_emit >= 0.4 or (total and downloaded >= total)):
+                    progress_cb(downloaded, total)
+                    last_emit = now
+
+    os.replace(tmp_path, dest_path)
+    return dest_path
+
+def scan_alpaca_models():
+    """Return Ollama-compatible model entries for downloaded GGUF models."""
+    models = []
+    seen = set()
+    with cluster_state["lock"]:
+        registered = dict(cluster_state.get("alpaca_models", {}))
+
+    for name, meta in registered.items():
+        path = meta.get("path", "")
+        size = os.path.getsize(path) if path and os.path.isfile(path) else meta.get("size", 0)
+        entry = make_ollama_model_dict(name)
+        entry["size"] = size
+        entry["modified_at"] = meta.get("modified_at", entry["modified_at"])
+        models.append(entry)
+        seen.add(os.path.basename(path) if path else name)
+
+    if os.path.isdir(ALPACA_MODELS_DIR):
+        for fname in sorted(os.listdir(ALPACA_MODELS_DIR)):
+            if fname.endswith(".gguf") and fname not in seen:
+                fpath = os.path.join(ALPACA_MODELS_DIR, fname)
+                entry = make_ollama_model_dict(fname)
+                entry["size"] = os.path.getsize(fpath)
+                models.append(entry)
+    return models
+
+def stop_alpaca_server():
+    """Stop any running Alpaca inference process."""
+    with cluster_state["lock"]:
+        proc = cluster_state.get("alpaca_proc")
+        cluster_state["alpaca_proc"] = None
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+def start_alpaca_server(model_path, model_name, port=INTERNAL_ALPACA_PORT):
+    """Launch `alpaca --serve` with GPU offloading on the given port and wait until healthy."""
+    stop_alpaca_server()
+    alpaca_bin = cluster_state.get("alpaca_bin") or ensure_alpaca_and_cuda_engine()
+    if not alpaca_bin or not os.path.exists(alpaca_bin):
+        raise RuntimeError("Alpaca binary is not available on this host.")
+
+    ctx_size = int(os.environ.get("ALPACA_CTX", cluster_state.get("ctx_size", 16384)))
+    ngl = str(os.environ.get("ALPACA_NGL", "999"))
+    cmd = [
+        alpaca_bin,
+        "--serve",
+        "-m", model_path,
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "--ctx", str(ctx_size),
+        "--ngl", ngl,
+    ]
+    env = os.environ.copy()
+    env["PATH"] = f"/tmp:/usr/local/bin:{env.get('PATH', '')}"
+
+    print(f"[ALPACA] Launching GPU server: {' '.join(cmd)}")
+    log_file = open("/tmp/alpaca.log", "w")
+    proc = subprocess.Popen(cmd, env=env, stdout=log_file, stderr=subprocess.STDOUT)
+
+    with cluster_state["lock"]:
+        cluster_state["alpaca_proc"] = proc
+
+    for _ in range(90):
+        if proc.poll() is not None:
+            raise RuntimeError(f"Alpaca exited prematurely with code {proc.returncode}. Check /tmp/alpaca.log.")
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            conn.request("GET", "/health")
+            resp = conn.getresponse()
+            conn.close()
+            if resp.status == 200:
+                with cluster_state["lock"]:
+                    cluster_state["active_model"] = model_name
+                print(f"[OK] Alpaca serving '{model_name}' on GPU (port {port}).")
+                return proc
+        except Exception:
+            pass
+        time.sleep(1)
+
+    raise RuntimeError(f"Alpaca server did not become healthy on port {port} within timeout.")
+
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -287,9 +533,11 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
         clean_path = re.sub(r"/+", "/", parsed.path).rstrip("/") or "/"
         role = self._get_auth_role()
 
-        # Root probe (Ollama reachability ping)
+        # Root probe (Ollama/Alpaca reachability ping)
         if clean_path in ("/", ""):
-            body = b"Ollama is running (via cluster cloud bridge)\n"
+            engine = cluster_state.get("engine", "ollama")
+            msg = "Alpaca is running (via cluster cloud bridge)\n" if engine == "alpaca" else "Ollama is running (via cluster cloud bridge)\n"
+            body = msg.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
@@ -304,6 +552,9 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
             self._send_json(200, {
                 "status": "ok",
                 "service": "cluster",
+                "engine": cluster_state.get("engine", "ollama"),
+                "mode": cluster_state.get("mode", "cluster"),
+                "active_model": cluster_state.get("active_model", ""),
                 "role": role_assigned,
                 "version": "0.0.1",
                 "cluster_health": cluster_state["health"],
@@ -317,6 +568,19 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
 
         # Ollama Running Processes endpoint (ollama ps - open)
         if clean_path in ("/api/ps", "/api/ps/"):
+            if cluster_state.get("engine") == "alpaca":
+                active_m = cluster_state.get("active_model", "")
+                if not active_m:
+                    self._send_json(200, {"models": []})
+                    return
+                m_obj = make_ollama_model_dict(active_m)
+                m_obj["expires_at"] = "2099-01-01T00:00:00Z"
+                meta = cluster_state.get("alpaca_models", {}).get(active_m, {})
+                if meta.get("size"):
+                    m_obj["size"] = meta["size"]
+                    m_obj["size_vram"] = meta["size"]
+                self._send_json(200, {"models": [m_obj]})
+                return
             active_m = cluster_state.get("active_model", "qwen2.5:14b")
             m_obj = make_ollama_model_dict(active_m)
             m_obj["expires_at"] = "2099-01-01T00:00:00Z"
@@ -326,6 +590,9 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
 
         # Ollama Tags / Models endpoint (ollama list - open)
         if clean_path in ("/api/tags", "/api/tags/"):
+            if cluster_state.get("engine") == "alpaca":
+                self._send_json(200, {"models": scan_alpaca_models()})
+                return
             models_list = []
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", INTERNAL_OLLAMA_PORT, timeout=2.0)
@@ -348,6 +615,21 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
 
         # OpenAI compatible models list endpoint (/v1/models - open)
         if clean_path in ("/v1/models", "/v1/models/"):
+            if cluster_state.get("engine") == "alpaca":
+                active_m = cluster_state.get("active_model", "")
+                if not active_m:
+                    self._send_json(200, {"object": "list", "data": []})
+                    return
+                self._send_json(200, {
+                    "object": "list",
+                    "data": [{
+                        "id": active_m,
+                        "object": "model",
+                        "created": int(time.time()),
+                        "owned_by": "alpaca",
+                    }]
+                })
+                return
             active_m = cluster_state.get("active_model", "qwen2.5:14b")
             self._send_json(200, {
                 "object": "list",
@@ -428,6 +710,17 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
         if clean_path in ("/_cluster/gpu", "/_host_it/gpu"):
             leader_gpu = get_gpu_info()
             with cluster_state["lock"]:
+                if cluster_state.get("mode") == "single":
+                    self._send_json(200, {
+                        "gpu_name": leader_gpu.get("gpu_name", "Tesla T4"),
+                        "gpu_count": leader_gpu.get("gpu_count", 1),
+                        "vram_total_mb": leader_gpu.get("vram_total_mb", 16384),
+                        "vram_used_mb": leader_gpu.get("vram_used_mb", 0),
+                        "gpu_util_pct": leader_gpu.get("gpu_util_pct", 0),
+                        "temp_c": leader_gpu.get("temp_c", 0),
+                        "cluster_health": cluster_state["health"],
+                    })
+                    return
                 healthy_workers = [w for w in cluster_state["workers"].values() if w.get("status") == "HEALTHY"]
                 worker_vram_tot = sum(w.get("vram_total_mb", 16384) for w in healthy_workers)
                 worker_vram_used = sum(w.get("vram_used_mb", 0) for w in healthy_workers)
@@ -445,8 +738,9 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
                 })
             return
 
-        # Proxy to Ollama
-        self._proxy_to_ollama("GET")
+        # Proxy to active backend (Alpaca or Ollama)
+        target_port = INTERNAL_ALPACA_PORT if cluster_state.get("engine") == "alpaca" else INTERNAL_OLLAMA_PORT
+        self._proxy_to_ollama("GET", target_port=target_port)
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -533,6 +827,27 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
             try:
                 model_name = body_json.get("model", "")
                 if model_name:
+                    if cluster_state.get("engine") == "alpaca":
+                        print(f"\n[DEPLOY] Alpaca HF model '{model_name}' deployment requested by {role}.")
+                        repo_id, filename, dl_url = resolve_hf_gguf(model_name)
+                        dest_path = download_hf_gguf(repo_id, filename, dl_url)
+                        with cluster_state["lock"]:
+                            cluster_state["alpaca_models"][repo_id] = {
+                                "path": dest_path,
+                                "filename": filename,
+                                "size": os.path.getsize(dest_path),
+                                "modified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                            }
+                        start_alpaca_server(dest_path, repo_id)
+                        self._send_json(200, {
+                            "status": "deployed",
+                            "model": repo_id,
+                            "filename": filename,
+                            "engine": "alpaca",
+                            "message": f"Downloaded {filename} and started Alpaca on GPU."
+                        })
+                        return
+
                     cluster_state["active_model"] = model_name
                     print(f"\n[DEPLOY] Model '{model_name}' deployment requested by {role}.")
                     def _pull_worker():
@@ -556,19 +871,32 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"error": str(e)})
                 return
 
+        # 3b. Ollama-compatible /api/pull for Alpaca (streams HF GGUF download + starts Alpaca on GPU)
+        if clean_path in ("/api/pull", "/api/pull/") and cluster_state.get("engine") == "alpaca":
+            if not role:
+                self._send_unauthorized()
+                return
+            model_name = body_json.get("name") or body_json.get("model") or ""
+            if not model_name:
+                self._send_json(400, {"error": "Model name is required."})
+                return
+            self._handle_alpaca_pull(model_name)
+            return
+
         # 4. Ollama Model Details (ollama show / run)
         if clean_path in ("/api/show", "/api/show/"):
             active_m = cluster_state.get("active_model", "qwen2.5:14b")
             show_data = None
-            try:
-                conn = http.client.HTTPConnection("127.0.0.1", INTERNAL_OLLAMA_PORT, timeout=2.0)
-                conn.request("POST", "/api/show", body=body, headers={"Content-Type": "application/json"})
-                res = conn.getresponse()
-                if res.status == 200:
-                    show_data = json.loads(res.read().decode("utf-8"))
-                conn.close()
-            except Exception:
-                pass
+            if cluster_state.get("engine") != "alpaca":
+                try:
+                    conn = http.client.HTTPConnection("127.0.0.1", INTERNAL_OLLAMA_PORT, timeout=2.0)
+                    conn.request("POST", "/api/show", body=body, headers={"Content-Type": "application/json"})
+                    res = conn.getresponse()
+                    if res.status == 200:
+                        show_data = json.loads(res.read().decode("utf-8"))
+                    conn.close()
+                except Exception:
+                    pass
 
             if not show_data:
                 m_info = make_ollama_model_dict(active_m)
@@ -585,40 +913,211 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
             self._send_json(200, show_data)
             return
 
-        # Allow inference APIs through to Ollama
+        # Allow inference APIs through to Alpaca (with Ollama translation) or Ollama
+        if cluster_state.get("engine") == "alpaca":
+            if clean_path in ("/api/chat", "/api/chat/"):
+                self._handle_alpaca_chat(body_json, is_generate=False)
+                return
+            if clean_path in ("/api/generate", "/api/generate/"):
+                self._handle_alpaca_chat(body_json, is_generate=True)
+                return
+            if clean_path.startswith("/v1/"):
+                self._proxy_to_ollama("POST", target_port=INTERNAL_ALPACA_PORT, body_override=body)
+                return
+            if not role:
+                self._send_unauthorized()
+                return
+            self._proxy_to_ollama("POST", target_port=INTERNAL_ALPACA_PORT, body_override=body)
+            return
+
         if clean_path in ("/api/generate", "/api/chat") or clean_path.startswith("/v1/"):
-            self._proxy_to_ollama("POST")
+            self._proxy_to_ollama("POST", body_override=body)
             return
 
         if not role:
             self._send_unauthorized()
             return
 
-        self._proxy_to_ollama("POST")
+        self._proxy_to_ollama("POST", body_override=body)
 
     def do_DELETE(self):
         if not self._get_auth_role():
             self._send_unauthorized()
             return
-        self._proxy_to_ollama("DELETE")
+        parsed = urllib.parse.urlparse(self.path)
+        clean_path = re.sub(r"/+", "/", parsed.path).rstrip("/") or "/"
+        if cluster_state.get("engine") == "alpaca" and clean_path in ("/api/delete", "/api/delete/"):
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length) if content_length > 0 else b"{}"
+            try:
+                data = json.loads(body.decode("utf-8"))
+            except Exception:
+                data = {}
+            target = data.get("name") or data.get("model") or ""
+            removed = False
+            with cluster_state["lock"]:
+                meta = cluster_state["alpaca_models"].pop(target, None)
+                if meta and meta.get("path") and os.path.isfile(meta["path"]):
+                    os.remove(meta["path"])
+                    removed = True
+                elif target:
+                    cand = os.path.join(ALPACA_MODELS_DIR, os.path.basename(target))
+                    if os.path.isfile(cand):
+                        os.remove(cand)
+                        removed = True
+                if cluster_state.get("active_model") == target:
+                    cluster_state["active_model"] = ""
+                    stop_alpaca_server()
+            self._send_json(200 if removed else 404, {"status": "deleted" if removed else "not_found"})
+            return
+        target_port = INTERNAL_ALPACA_PORT if cluster_state.get("engine") == "alpaca" else INTERNAL_OLLAMA_PORT
+        self._proxy_to_ollama("DELETE", target_port=target_port)
 
     def do_PUT(self):
         if not self._get_auth_role():
             self._send_unauthorized()
             return
-        self._proxy_to_ollama("PUT")
+        target_port = INTERNAL_ALPACA_PORT if cluster_state.get("engine") == "alpaca" else INTERNAL_OLLAMA_PORT
+        self._proxy_to_ollama("PUT", target_port=target_port)
 
-    def _proxy_to_ollama(self, method):
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length) if content_length > 0 else None
+    def _emit_ndjson_line(self, obj):
+        line = (json.dumps(obj) + "\n").encode("utf-8")
+        self.wfile.write(line)
+        self.wfile.flush()
 
-        conn = http.client.HTTPConnection("127.0.0.1", INTERNAL_OLLAMA_PORT, timeout=300.0)
+    def _handle_alpaca_pull(self, model_name):
+        """Stream NDJSON progress while downloading Hugging Face GGUF and starting Alpaca."""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+        try:
+            self._emit_ndjson_line({"status": f"resolving {model_name} on Hugging Face"})
+            repo_id, filename, dl_url = resolve_hf_gguf(model_name)
+
+            def on_prog(done, total):
+                self._emit_ndjson_line({
+                    "status": f"downloading {filename}",
+                    "completed": done,
+                    "total": total,
+                })
+
+            dest_path = download_hf_gguf(repo_id, filename, dl_url, progress_cb=on_prog)
+            with cluster_state["lock"]:
+                cluster_state["alpaca_models"][repo_id] = {
+                    "path": dest_path,
+                    "filename": filename,
+                    "size": os.path.getsize(dest_path),
+                    "modified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }
+            self._emit_ndjson_line({"status": f"starting alpaca GPU server for {filename}"})
+            start_alpaca_server(dest_path, repo_id)
+            self._emit_ndjson_line({"status": "success"})
+        except Exception as e:
+            try:
+                self._emit_ndjson_line({"error": str(e)})
+            except Exception:
+                pass
+
+    def _handle_alpaca_chat(self, body_json, is_generate=False):
+        """Translate Ollama /api/chat or /api/generate to Alpaca's OpenAI /v1/chat/completions."""
+        if not cluster_state.get("active_model"):
+            self._send_json(400, {"error": "No model loaded on Alpaca host yet. Run 'cluster fetch <query>' first."})
+            return
+
+        stream = bool(body_json.get("stream", True))
+        model_name = body_json.get("model") or cluster_state.get("active_model") or "alpaca"
+        if is_generate:
+            messages = []
+            if body_json.get("system"):
+                messages.append({"role": "system", "content": body_json["system"]})
+            messages.append({"role": "user", "content": body_json.get("prompt", "")})
+        else:
+            messages = body_json.get("messages", [])
+
+        oai_payload = {
+            "model": model_name,
+            "messages": messages,
+            "stream": stream,
+        }
+        options = body_json.get("options") or {}
+        if "temperature" in options:
+            oai_payload["temperature"] = options["temperature"]
+        if "num_predict" in options:
+            oai_payload["max_tokens"] = options["num_predict"]
+
+        req_body = json.dumps(oai_payload).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", INTERNAL_ALPACA_PORT, timeout=300.0)
+        try:
+            conn.request("POST", "/v1/chat/completions", body=req_body, headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            if resp.status != 200:
+                err_txt = resp.read().decode("utf-8", errors="ignore")
+                self._send_json(resp.status, {"error": err_txt or f"Alpaca HTTP {resp.status}"})
+                return
+
+            if stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                while True:
+                    raw_line = resp.readline()
+                    if not raw_line:
+                        break
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        if is_generate:
+                            self._emit_ndjson_line({"model": model_name, "response": "", "done": True})
+                        else:
+                            self._emit_ndjson_line({"model": model_name, "message": {"role": "assistant", "content": ""}, "done": True})
+                        break
+                    try:
+                        chunk_json = json.loads(data_str)
+                        choices = chunk_json.get("choices") or []
+                        delta = choices[0].get("delta", {}) if choices else {}
+                        content = delta.get("content", "")
+                        if content:
+                            if is_generate:
+                                self._emit_ndjson_line({"model": model_name, "response": content, "done": False})
+                            else:
+                                self._emit_ndjson_line({"model": model_name, "message": {"role": "assistant", "content": content}, "done": False})
+                    except json.JSONDecodeError:
+                        pass
+            else:
+                data = json.loads(resp.read().decode("utf-8"))
+                choices = data.get("choices") or []
+                content = choices[0].get("message", {}).get("content", "") if choices else ""
+                if is_generate:
+                    self._send_json(200, {"model": model_name, "response": content, "done": True})
+                else:
+                    self._send_json(200, {"model": model_name, "message": {"role": "assistant", "content": content}, "done": True})
+        except Exception as e:
+            self._send_json(502, {"error": f"Alpaca inference error: {str(e)}"})
+        finally:
+            conn.close()
+
+    def _proxy_to_ollama(self, method, target_port=INTERNAL_OLLAMA_PORT, body_override=None):
+        if body_override is not None:
+            body = body_override
+        else:
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length) if content_length > 0 else None
+
+        conn = http.client.HTTPConnection("127.0.0.1", target_port, timeout=300.0)
         try:
             out_headers = {}
             for h, v in self.headers.items():
                 if h.lower() not in ("host", "authorization", "content-length"):
                     out_headers[h] = v
-            out_headers["Host"] = f"127.0.0.1:{INTERNAL_OLLAMA_PORT}"
+            out_headers["Host"] = f"127.0.0.1:{target_port}"
 
             conn.request(method, self.path, body=body, headers=out_headers)
             resp = conn.getresponse()
@@ -805,13 +1304,77 @@ def main():
     default_mode = os.environ.get("CLUSTER_MODE", "cluster")
     if default_mode not in ("cluster", "single"):
         default_mode = "cluster"
+    default_engine = os.environ.get("CLUSTER_ENGINE", "ollama")
+    if default_engine not in ("ollama", "alpaca"):
+        default_engine = "ollama"
     parser.add_argument("--mode", choices=["cluster", "single"], default=default_mode, help="Runner mode: single host or multi-notebook cluster")
+    parser.add_argument("--engine", choices=["ollama", "alpaca"], default=default_engine, help="Inference engine backend (ollama or alpaca)")
+    parser.add_argument("--model", default=os.environ.get("ALPACA_MODEL", ""), help="Optional initial Hugging Face GGUF model to download & run")
     parser.add_argument("--workers", type=int, default=None, help="Number of worker notebooks (cluster mode)")
     args, _ = parser.parse_known_args()
 
     mode = args.mode
+    engine = args.engine
+    with cluster_state["lock"]:
+        cluster_state["mode"] = mode
+        cluster_state["engine"] = engine
 
-    if mode == "single":
+    if mode == "single" and engine == "alpaca":
+        print("=======================================================")
+        print("  cluster: Single Cloud GPU Host (Alpaca Engine)")
+        print("  https://github.com/Chintanpatel24/Alpaca")
+        print("=======================================================\n")
+
+        cluster_state["expected_workers"] = 0
+        gpu_info = get_gpu_info()
+        vram_mb = gpu_info.get("vram_total_mb", 0)
+        gpu_name = gpu_info.get("gpu_name", "N/A")
+        ctx_size = 32768 if vram_mb > 16384 else 16384
+        cluster_state["ctx_size"] = ctx_size
+        print(f"[GPU] Local GPU: {gpu_name} ({vram_mb // 1024} GB VRAM, ctx: {ctx_size})")
+
+        token = os.environ.get("CLUSTER_TOKEN") or f"cluster-sec-{secrets.token_hex(6)}"
+        cluster_state["admin_token"] = token
+        cluster_state["member_token"] = token
+        cluster_state["worker_token"] = token
+
+        ensure_alpaca_and_cuda_engine()
+
+        if args.model:
+            print(f"[MODEL] Pre-loading Hugging Face model '{args.model}'...")
+            repo_id, filename, dl_url = resolve_hf_gguf(args.model)
+            dest_path = download_hf_gguf(repo_id, filename, dl_url)
+            cluster_state["alpaca_models"][repo_id] = {
+                "path": dest_path,
+                "filename": filename,
+                "size": os.path.getsize(dest_path),
+                "modified_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            start_alpaca_server(dest_path, repo_id)
+
+        start_auth_proxy()
+        print(f"[AUTH] Alpaca supervisor proxy active on port {PROXY_PORT}")
+
+        tunnel_url, _ = install_and_start_cloudflared()
+        cluster_state["tunnel_url"] = tunnel_url
+
+        print("\n" + "=" * 64)
+        print("          cluster ALPACA SINGLE HOST READY (GPU)")
+        print("=" * 64)
+        print(f"Cloud GPU:       {gpu_name} ({vram_mb // 1024} GB VRAM)")
+        print(f"Engine:          Alpaca (llama.cpp GPU)")
+        print(f"Public Tunnel:   {tunnel_url}")
+        print(f"Access Token:    {token}")
+        print("\n[NEXT STEPS ON YOUR LOCAL TERMINAL]")
+        print(f"  cluster connect {tunnel_url} --token {token}")
+        print("  cluster fetch <model-name>   # Search Hugging Face, download & run on GPU")
+        print("  cluster serve                # Bind local port 7070 & 11434")
+        print("  cluster chat                 # Interactive terminal chat")
+        print(f"\n[OPENAI / AGENT HARNESSES]")
+        print(f"  OpenAI Base URL: {tunnel_url}/v1")
+        print("=" * 64 + "\n")
+
+    elif mode == "single":
         print("=======================================================")
         print("  cluster: Single Cloud GPU Host")
         print("=======================================================\n")

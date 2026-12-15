@@ -296,26 +296,28 @@ def is_model_available(repo_or_name: str) -> bool:
         # On network error or offline mode, rely on curated catalog
         return True
 
-def search_models(query: str, pooled_vram_gb: float = 64.0) -> List[Dict[str, Any]]:
+def search_models(query: str, pooled_vram_gb: float = 64.0, hf_only: bool = False) -> List[Dict[str, Any]]:
     """
     Search models across trusted registries: Ollama, LM Studio, Hugging Face, HuggingChat.
+    When hf_only=True (e.g. Alpaca single-notebook host), searches only Hugging Face GGUF models.
     Filters out gated, private, and 404 models so only verified available models are listed.
     """
     q = query.strip().lower()
     results: List[Dict[str, Any]] = []
     seen_names = set()
 
-    # 1. Ollama Library Search
-    for item in OLLAMA_CATALOG:
-        name_lower = item["name"].lower()
-        family = item.get("family", "").lower()
-        if not q or q in name_lower or q in family:
-            res = dict(item)
-            res["pull_id"] = res.get("pull_id") or res["name"]
-            res["available"] = True
-            res["fit_status"], res["fit_label"] = calculate_vram_fit(res["vram_req_gb"], pooled_vram_gb)
-            results.append(res)
-            seen_names.add(item["name"].lower())
+    # 1. Ollama Library Search (skipped when hf_only=True)
+    if not hf_only:
+        for item in OLLAMA_CATALOG:
+            name_lower = item["name"].lower()
+            family = item.get("family", "").lower()
+            if not q or q in name_lower or q in family:
+                res = dict(item)
+                res["pull_id"] = res.get("pull_id") or res["name"]
+                res["available"] = True
+                res["fit_status"], res["fit_label"] = calculate_vram_fit(res["vram_req_gb"], pooled_vram_gb)
+                results.append(res)
+                seen_names.add(item["name"].lower())
 
     # 2. LM Studio Community Search
     for item in LM_STUDIO_CATALOG:
