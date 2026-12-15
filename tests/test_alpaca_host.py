@@ -201,6 +201,36 @@ class TestAlpacaSingleHost(unittest.TestCase):
                 self.assertEqual(res_proxy.exit_code, 0)
                 mock_run_proxy.assert_called_with(port=7070, host="127.0.0.1", ollama_port=11434)
 
+    def test_start_alpaca_falls_back_to_llama_server_when_no_serve_flag(self):
+        fake_alpaca = os.path.join(self.tmpdir.name, "alpaca")
+        fake_llama = os.path.join(self.tmpdir.name, "llama-server")
+        fake_model = os.path.join(self.tmpdir.name, "test.gguf")
+        for p in (fake_alpaca, fake_llama, fake_model):
+            with open(p, "w") as f:
+                f.write("")
+
+        rs.cluster_state["alpaca_bin"] = fake_alpaca
+        rs.cluster_state["llama_bin"] = fake_llama
+
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = None
+
+        mock_conn = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_conn.getresponse.return_value = mock_resp
+
+        with patch("remote.server._alpaca_supports_serve", return_value=False), \
+             patch("remote.server.subprocess.Popen", return_value=mock_proc) as mock_popen, \
+             patch("remote.server.http.client.HTTPConnection", return_value=mock_conn):
+            rs.start_alpaca_server(fake_model, "bartowski/Test-GGUF", port=7070)
+
+        called_cmd = mock_popen.call_args[0][0]
+        self.assertEqual(called_cmd[0], fake_llama)
+        self.assertIn("--jinja", called_cmd)
+        self.assertIn("-ngl", called_cmd)
+        self.assertEqual(rs.cluster_state["active_model"], "bartowski/Test-GGUF")
+
 
 if __name__ == "__main__":
     unittest.main()
