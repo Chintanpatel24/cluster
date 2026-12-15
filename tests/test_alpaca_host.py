@@ -231,6 +231,33 @@ class TestAlpacaSingleHost(unittest.TestCase):
         self.assertIn("-ngl", called_cmd)
         self.assertEqual(rs.cluster_state["active_model"], "bartowski/Test-GGUF")
 
+    def test_interactive_chat_no_default_qwen_when_alpaca_empty(self):
+        from cluster.tui import interactive_chat
+        with tempfile.TemporaryDirectory() as cfg_dir:
+            with open(os.path.join(cfg_dir, "config.json"), "w") as f:
+                json.dump({"remote_url": "https://example.trycloudflare.com", "engine": "alpaca", "last_model": ""}, f)
+            with patch.dict(os.environ, {"CLUSTER_CONFIG_DIR": cfg_dir}), \
+                 patch("cluster.client.ClusterClient.health", return_value={"status": "ok", "engine": "alpaca", "active_model": "", "latency_ms": 10.0}), \
+                 patch("cluster.client.ClusterClient.gpu_stats", return_value={"gpu_name": "2x Tesla T4", "vram_total_mb": 30720, "vram_used_mb": 0}), \
+                 patch("cluster.client.ClusterClient.list_models", return_value=[]), \
+                 patch("builtins.input") as mock_input:
+                interactive_chat()
+                mock_input.assert_not_called()
+
+    def test_interactive_chat_prefers_installed_alpaca_model_over_stale_last_model(self):
+        from cluster.tui import interactive_chat
+        with tempfile.TemporaryDirectory() as cfg_dir:
+            with open(os.path.join(cfg_dir, "config.json"), "w") as f:
+                json.dump({"remote_url": "https://example.trycloudflare.com", "engine": "alpaca", "last_model": "qwen2.5:14b"}, f)
+            with patch.dict(os.environ, {"CLUSTER_CONFIG_DIR": cfg_dir}), \
+                 patch("cluster.client.ClusterClient.health", return_value={"status": "ok", "engine": "alpaca", "active_model": "", "latency_ms": 10.0}), \
+                 patch("cluster.client.ClusterClient.gpu_stats", return_value={"gpu_name": "2x Tesla T4", "vram_total_mb": 30720, "vram_used_mb": 0}), \
+                 patch("cluster.client.ClusterClient.list_models", return_value=[{"name": "Qwen_Qwen3.5-4B-Q4_K_M.gguf", "size": 2873000000}]), \
+                 patch("cluster.tui.print_banner") as mock_banner, \
+                 patch("builtins.input", side_effect=["/exit"]):
+                interactive_chat()
+                self.assertEqual(mock_banner.call_args[0][0], "Qwen_Qwen3.5-4B-Q4_K_M.gguf")
+
 
 if __name__ == "__main__":
     unittest.main()

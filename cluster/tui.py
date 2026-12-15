@@ -124,10 +124,23 @@ def interactive_chat(model_override: Optional[str] = None) -> None:
     models = client.list_models()
     model_names = [m.get("name") for m in models if "name" in m]
 
-    current_model = model_override or cfg.get("last_model")
-    if not current_model and model_names:
+    engine = health.get("engine", cfg.get("engine", "ollama"))
+    active_remote = health.get("active_model", "")
+    saved_model = cfg.get("last_model", "")
+
+    if model_override:
+        current_model = model_override
+    elif active_remote:
+        current_model = active_remote
+    elif saved_model and (not model_names or saved_model in model_names):
+        current_model = saved_model
+    elif model_names:
         current_model = model_names[0]
-    elif not current_model:
+    elif engine == "alpaca":
+        print(f"{COLOR_YELLOW}[INFO] No model downloaded or running on Alpaca yet.{COLOR_RESET}")
+        print("Run 'cluster fetch <query>' to search Hugging Face, download, and start a model on GPU.")
+        return
+    else:
         current_model = "qwen2.5:14b"
 
     print_banner(current_model, gpu_info, latency)
