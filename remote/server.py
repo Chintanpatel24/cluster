@@ -1314,40 +1314,59 @@ def start_auth_proxy():
 
 def install_and_start_cloudflared():
     """Install cloudflared and create a tunnel pointing to PROXY_PORT."""
-    cf_bin = shutil.which("cloudflared") or "/tmp/cloudflared"
-    if not os.path.exists(cf_bin) and not shutil.which("cloudflared"):
+    cf_bin = shutil.which("cloudflared")
+    if not cf_bin:
+        cand = "/tmp/cloudflared"
+        if os.path.isfile(cand) and os.access(cand, os.X_OK) and os.path.getsize(cand) > 1_000_000:
+            cf_bin = cand
+
+    if not cf_bin:
         print("[SETUP] Downloading Cloudflare Tunnel (cloudflared)...")
         url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
         try:
-            subprocess.run(f"curl -sSL -o /tmp/cloudflared {url} && chmod +x /tmp/cloudflared", shell=True, check=True)
+            subprocess.run(f"curl -fsSL -o /tmp/cloudflared '{url}' && chmod +x /tmp/cloudflared", shell=True, check=True)
             cf_bin = "/tmp/cloudflared"
         except Exception as e:
-            print(f"[WARN] Failed to download cloudflared: {e}. Using local URL.")
-            return "http://localhost:8080", None
+            raise RuntimeError(f"Failed to download cloudflared: {e}")
 
-    print("[TUNNEL] Starting Cloudflare secure tunnel...")
-    log_path = "/tmp/cloudflared.log"
-    with open(log_path, "w") as log_f:
-        proc = subprocess.Popen(
-            [cf_bin, "tunnel", "--url", f"http://127.0.0.1:{PROXY_PORT}"],
-            stdout=log_f,
-            stderr=subprocess.STDOUT
-        )
+    subprocess.run("pkill -f 'cloudflared tunnel' 2>/dev/null || true", shell=True, check=False)
 
-    tunnel_url = None
     pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
-    for _ in range(25):
-        time.sleep(1)
-        if os.path.exists(log_path):
-            with open(log_path, "r") as f:
-                content = f.read()
-                matches = pattern.findall(content)
-                if matches:
-                    tunnel_url = matches[0]
-                    break
+    log_path = "/tmp/cloudflared.log"
+    tunnel_url = None
+    proc = None
+
+    for attempt, extra_args in enumerate(([], ["--protocol", "http2"]), start=1):
+        print(f"[TUNNEL] Starting Cloudflare secure tunnel (attempt {attempt})...")
+        with open(log_path, "w") as log_f:
+            proc = subprocess.Popen(
+                [cf_bin, "tunnel", "--no-autoupdate", *extra_args, "--url", f"http://127.0.0.1:{PROXY_PORT}"],
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+            )
+
+        for _ in range(30):
+            time.sleep(1)
+            if os.path.exists(log_path):
+                with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
+                    matches = pattern.findall(f.read())
+                    if matches:
+                        tunnel_url = matches[0]
+                        break
+            if proc.poll() is not None:
+                break
+
+        if tunnel_url:
+            break
+        if proc and proc.poll() is None:
+            proc.terminate()
 
     if not tunnel_url:
-        tunnel_url = "http://127.0.0.1:8080"
+        tail = ""
+        if os.path.exists(log_path):
+            with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
+                tail = "\n".join(f.read().splitlines()[-10:])
+        raise RuntimeError(f"Cloudflare tunnel did not return a trycloudflare.com URL.\n{tail}")
     elif "trycloudflare.com" in tunnel_url:
         print(f"[TUNNEL] Assigned Tunnel URL: {tunnel_url}")
         print("[TUNNEL] Verifying Cloudflare DNS propagation and public connectivity...")
