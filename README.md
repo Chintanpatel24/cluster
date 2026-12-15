@@ -12,6 +12,7 @@ Pool multiple ephemeral cloud notebooks (Google Colab, Kaggle, team GPU instance
 * **Unified Multi-GPU Model Deployment**: Download a model once (Qwen 2.5 14B/32B/72B, DeepSeek-R1, GLM, Llama 3.3) and cooperatively deploy across 4+ GPUs simultaneously.
 * **VRAM Pooling**: Combines the VRAM of all participating notebooks (e.g. 4x 16GB T4 = **64GB pooled VRAM**, or 4x 2xT4 = **128GB pooled VRAM**) to run massive models that cannot fit on any single notebook.
 * **Pre-Compiled llama.cpp RPC Backends**: High-performance CUDA 12 RPC engine (`llama-server` and `rpc-server`) with zero Python runtime overhead during token generation.
+* **Single-Notebook Alpaca GPU Host (`alpaca.sh`)**: Host [Alpaca](https://github.com/Chintanpatel24/Alpaca) on a single Kaggle (2x T4) or Google Colab GPU notebook, search Hugging Face GGUF models from your terminal (`cluster fetch <query>`), download and run on GPU, and serve on port `7070` with full Ollama API parity.
 * **Interactive Multi-Provider Model Resolver (`cluster fetch <model>`)**: Searches across Ollama Library and Hugging Face Hub (verified GGUF publishers), displays quantization levels and automatic pooled VRAM fit evaluation before deploying.
 * **Dual-Port Runtime Architecture**:
   * **Port 2424**: Core Hub Engine, REST API, and Server-Sent Events (SSE) telemetry bus.
@@ -103,6 +104,23 @@ cluster serve
 cluster chat
 ```
 
+#### Option A2: Single Notebook Alpaca Host (Kaggle / Colab GPU + Hugging Face GGUF)
+
+Run in a code cell on Kaggle (2x T4) or Google Colab:
+
+```bash
+!curl -fsSL https://raw.githubusercontent.com/Chintanpatel24/cluster/main/alpaca.sh | bash
+```
+
+Connect from your local terminal, search Hugging Face for a GGUF model, select one to download and run on the cloud GPU, and start the local port `7070` proxy:
+
+```bash
+cluster connect <tunnel-url> --token <token>
+cluster fetch qwen           # Search Hugging Face GGUF models & select one to download/run on GPU
+cluster serve                # Starts local proxy on port 7070 (OpenAI /v1) + 11434 (Ollama CLI)
+cluster chat                 # Interactive terminal chat
+```
+
 #### Option B: Multi-Notebook Cluster (Pooled Multi-GPU Mesh)
 
 Run in a code cell on your primary Leader Google Colab or Kaggle notebook:
@@ -136,8 +154,8 @@ The Leader notebook will initialize and display the complete control board:
 # Authenticate as cluster administrator
 cluster admin connect <url> --token <token>
 
-# Interactive multi-provider model search and cooperative deployment
-cluster fetch <query>
+# Interactive multi-provider model search and deployment (--hf for Hugging Face GGUF only)
+cluster fetch <query> [--hf]
 
 # Live multi-node GPU dashboard with pooled VRAM telemetry
 cluster gpu
@@ -161,8 +179,8 @@ cluster connect <url> --token <token>
 # Interactive terminal chat streaming at multi-GPU speed
 cluster chat [model]
 
-# Local transparent API server and Ollama bridge (Cursor, VS Code, Open WebUI, Ollama CLI)
-cluster serve [--port 8080]
+# Local transparent API server and Ollama bridge (defaults to port 7070 for Alpaca, 8080 for Ollama)
+cluster serve [--port 7070]
 # Alias: cluster proxy
 
 # Check cluster connectivity and current loaded model
@@ -172,9 +190,9 @@ cluster status
 cluster version
 ```
 
-## Transparent Proxy & Ollama Setup (Port 8080 / 11434)
+## Transparent Proxy & Ollama Setup (Port 7070 / 8080 / 11434)
 
-All external tools connect to `http://127.0.0.1:8080`:
+All external tools connect to `http://127.0.0.1:7070` (when connected to Alpaca) or `http://127.0.0.1:8080` (when connected to Ollama/cluster):
 
 * **Native Ollama CLI (`ollama list`, `ollama ps`, `ollama run`)**:
   Running `cluster serve` automatically dual-binds port 11434 (if available) alongside port 8080. You can run standard Ollama CLI commands directly:
