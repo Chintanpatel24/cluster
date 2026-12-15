@@ -72,6 +72,24 @@ else
     echo "[CONFIG] High VRAM detected (${TOTAL_VRAM_GB} GB). Full 32k context window enabled (32768 tokens)."
 fi
 
+# If not dry-run, launch the clean single-host Ollama supervisor directly
+# (no auto-downloaded models, no duplicate tunnels, no llama-server clutter).
+if [ "$DRY_RUN" -ne 1 ]; then
+    export CLUSTER_MODE="single"
+    export CLUSTER_ENGINE="ollama"
+    if [ -n "$TOKEN" ]; then export CLUSTER_TOKEN="$TOKEN"; fi
+
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || pwd)"
+    if [ -f "${SCRIPT_DIR}/remote/server.py" ]; then
+        exec python3 "${SCRIPT_DIR}/remote/server.py" --mode single --engine ollama
+    fi
+
+    SERVER_URL="${CLUSTER_SERVER_URL:-https://raw.githubusercontent.com/Chintanpatel24/cluster/main/remote/server.py}"
+    echo "[SETUP] Fetching remote Ollama supervisor..."
+    curl -fsSL "$SERVER_URL" -o /tmp/cluster_server.py
+    exec python3 /tmp/cluster_server.py --mode single --engine ollama
+fi
+
 # 3. Model Resolver & Coding Preset Recommendations based on detected VRAM (16GB, 30GB, 40GB+)
 if [ "$TOTAL_VRAM_GB" -lt 24 ]; then
     PRESET_TIER="16GB"

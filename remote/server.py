@@ -649,7 +649,10 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
                     m_obj["size_vram"] = meta["size"]
                 self._send_json(200, {"models": [m_obj]})
                 return
-            active_m = cluster_state.get("active_model", "qwen2.5:14b")
+            active_m = cluster_state.get("active_model", "")
+            if not active_m:
+                self._send_json(200, {"models": []})
+                return
             m_obj = make_ollama_model_dict(active_m)
             m_obj["expires_at"] = "2099-01-01T00:00:00Z"
             m_obj["size_vram"] = 9200000000
@@ -673,10 +676,11 @@ class ClusterSupervisorHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-            active_m = cluster_state.get("active_model", "qwen2.5:14b")
-            has_active = any(m.get("name") == active_m or m.get("model") == active_m for m in models_list)
-            if not has_active:
-                models_list.insert(0, make_ollama_model_dict(active_m))
+            active_m = cluster_state.get("active_model", "")
+            if active_m:
+                has_active = any(m.get("name") == active_m or m.get("model") == active_m for m in models_list)
+                if not has_active:
+                    models_list.insert(0, make_ollama_model_dict(active_m))
 
             self._send_json(200, {"models": models_list})
             return
@@ -1472,7 +1476,7 @@ def main():
 
     elif mode == "single":
         print("=======================================================")
-        print("  cluster: Single Cloud GPU Host")
+        print("  cluster: Single Cloud GPU Host (Ollama GPU)")
         print("=======================================================\n")
 
         cluster_state["expected_workers"] = 0
@@ -1486,27 +1490,26 @@ def main():
         cluster_state["member_token"] = token
         cluster_state["worker_token"] = token
 
-        # Host Ollama directly on port 8080: zero extra proxy or fixes needed!
-        print("[SETUP] Starting Ollama engine directly on port 8080...")
-        install_and_start_ollama(port=8080)
+        install_and_start_ollama(port=INTERNAL_OLLAMA_PORT)
+        start_auth_proxy()
+        print(f"[AUTH] Ollama supervisor proxy active on port {PROXY_PORT}")
 
         tunnel_url, _ = install_and_start_cloudflared()
         cluster_state["tunnel_url"] = tunnel_url
 
         print("\n" + "=" * 64)
-        print("          cluster SINGLE HOST READY (PORT 8080 DIRECT)")
+        print("          cluster SINGLE HOST READY (OLLAMA GPU)")
         print("=" * 64)
         print(f"Cloud GPU:       {gpu_name} ({vram_mb // 1024} GB VRAM)")
-        print(f"Ollama Endpoint: {tunnel_url}")
-        print("\n[OPTION 1] Native Ollama CLI on your laptop (Direct connection):")
-        print(f"  export OLLAMA_HOST={tunnel_url}")
-        print("  ollama list")
-        print("  ollama run qwen2.5:14b\n")
-        print("[OPTION 2] cluster Desktop CLI & Local Bridge:")
-        print(f"  cluster connect {tunnel_url}")
-        print("  cluster serve       (binds local port 8080 and 11434)")
-        print("  cluster chat\n")
-        print("[OPTION 3] Cursor / VS Code / Open WebUI (Direct):")
+        print("Engine:          Ollama (CUDA GPU)")
+        print(f"Public Tunnel:   {tunnel_url}")
+        print(f"Access Token:    {token}")
+        print("\n[NEXT STEPS ON YOUR LOCAL TERMINAL]")
+        print(f"  cluster connect {tunnel_url} --token {token}")
+        print("  cluster fetch <model-name>   # Search & install a model to use")
+        print("  cluster serve                # Bind local port 8080 & 11434")
+        print("  cluster chat                 # Interactive terminal chat")
+        print(f"\n[OPENAI / AGENT HARNESSES]")
         print(f"  OpenAI Base URL: {tunnel_url}/v1")
         print("=" * 64 + "\n")
 
